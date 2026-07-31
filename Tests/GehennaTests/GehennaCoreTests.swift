@@ -1,7 +1,51 @@
 import XCTest
 @testable import GehennaCore
+import GehennaDaemonShared
+import Darwin
 
 final class GehennaCoreTests: XCTestCase {
+  func testMacroLookupUsesLatestDuplicateID() {
+    let id = UUID()
+    let first = Macro(id: id, name: "First", steps: [])
+    let latest = Macro(id: id, name: "Latest", steps: [])
+
+    let lookup = MacroLibrary(macros: [first, latest]).macrosByID
+
+    XCTAssertEqual(lookup.count, 1)
+    XCTAssertEqual(lookup[id]?.name, "Latest")
+  }
+
+  func testStatusFrameLengthDecodingIsAlignmentIndependentAndBounded() {
+    let unalignedStorage = Data([0xFF, 0x00, 0x00, 0x00, 0x03])
+    let unalignedFrame = Data(unalignedStorage.dropFirst())
+    XCTAssertEqual(DaemonStatusFrame.payloadLength(from: unalignedFrame), 3)
+
+    let oversizedFrame = Data([0x00, 0x01, 0x00, 0x01])
+    XCTAssertNil(DaemonStatusFrame.payloadLength(from: oversizedFrame))
+  }
+
+  func testWriteAllToSocketSendsCompletePayload() {
+    var sockets = [Int32](repeating: -1, count: 2)
+    XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets), 0)
+    defer {
+      close(sockets[0])
+      close(sockets[1])
+    }
+    let payload = Data((0..<8192).map { UInt8($0 % 251) })
+
+    XCTAssertTrue(writeAllToSocket(payload, fileDescriptor: sockets[0]))
+
+    var received = Data()
+    var buffer = [UInt8](repeating: 0, count: 1024)
+    while received.count < payload.count {
+      let count = read(sockets[1], &buffer, buffer.count)
+      XCTAssertGreaterThan(count, 0)
+      guard count > 0 else { break }
+      received.append(buffer, count: count)
+    }
+    XCTAssertEqual(received, payload)
+  }
+
   func testKeyboardReportDecoding() {
     let report: [UInt8] = [0x01, 0x00, 0x1E, 0x00, 0x00, 0x00, 0x00, 0x00]
     let decoded = HIDKeyboardReportDecoder.decode(report: report)

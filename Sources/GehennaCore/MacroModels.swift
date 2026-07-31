@@ -72,6 +72,10 @@ public struct MacroLibrary: Sendable, Codable, Equatable {
   public let macros: [Macro]
   public let groups: [String]
 
+  public var macrosByID: [UUID: Macro] {
+    Dictionary(macros.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+  }
+
   public init(macros: [Macro], groups: [String] = []) {
     self.macros = macros
     self.groups = groups

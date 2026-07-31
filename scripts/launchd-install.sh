@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+ROOT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 PLIST_SOURCE="$ROOT_DIR/launchd/com.gehenna.daemon.plist"
 PLIST_DEST="$HOME/Library/LaunchAgents/com.gehenna.daemon.plist"
 LOG_DIR="$HOME/Library/Logs/Gehenna"
