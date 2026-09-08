@@ -1,110 +1,92 @@
 # Gehenna
 
-Native macOS app and daemon for the Razer Tartarus Pro.
+Gehenna is a native macOS app and input daemon for the Razer Tartarus Pro. It provides key remapping, macros, per-app profiles, and lighting controls.
 
-Version: `v0.7.5`
+## Features
 
-## Current Milestone Scope
-- Native SwiftUI app with system tray support.
-- HID daemon with optional seize mode, reload support, and status/control sockets.
-- Keymap editor with 3 layers, per-app profiles, D-pad mode (`4-way` or `8-way`), and wheel bindings (`scroll`, `up`, `down`, `click`).
-- Macro recorder and editor with delay steps, grouped macro library, and grouped/ungrouped views.
-- Lighting tab with live style control, brightness, and effect speed (where supported by style).
-- Layer hold behavior and keymap popup overlay support.
-
-## App Tabs
-- `Keymap`: profile/layer bindings, per-app links, D-pad mode, wheel bindings.
-- `Macros`: record, edit, delete, group, ungroup, reorder steps.
-- `Lighting`: spectrum, wave left/right, static, breathing, reactive, starlight, off.
-- `Status`: start/stop/restart daemon, reload configs, clear/copy log, runtime status.
+- Three mapping layers, hold-to-switch layers, per-app profiles, and a keymap overlay.
+- Four-way or eight-way D-pad mapping and wheel bindings.
+- Macro recording and editing, including delay steps and grouped libraries.
+- Spectrum, wave, static, breathing, reactive, starlight, and off lighting modes, with brightness and supported speed controls.
+- A menu bar app and a Status tab for daemon control and logs.
 
 ## Requirements
-- macOS 13+
-- Swift 6 toolchain (Xcode 16+)
-- Razer Tartarus Pro (`0x1532:0x0244`)
 
-## Build And Run (Repo)
-```bash
+- macOS 13 or later.
+- Razer Tartarus Pro with USB vendor/product ID `1532:0244`.
+- Xcode 16 or another Swift 6 toolchain to build from source.
+- Input Monitoring permission to read device input and Accessibility permission to emit remapped input and suppress original keystrokes.
+
+## Build and run
+
+```sh
+git clone https://github.com/ChronoStriker1/Gehenna.git
+cd Gehenna
 swift build
 swift run GehennaApp
 ```
 
-CLI and daemon:
-```bash
-swift run GehennaCLI --help
-swift run GehennaDaemon --enable-output
-```
+Connect the Tartarus Pro. In macOS **System Settings → Privacy & Security**, grant Input Monitoring and Accessibility to the application or executable requesting them. Restart it after changing permissions.
 
-## Install As `.app`
-If you build/package the app bundle, install:
-- `/Applications/Gehenna.app`
+Open Keymap to choose bindings, then use Status to start the daemon. Test a simple mapping in a text editor before adding macros or per-app profiles. Use Lighting to change device effects.
 
-Validate the bundle after install:
-```bash
+For an existing packaged build, install `Gehenna.app` in `/Applications` and verify it with:
+
+```sh
 ./scripts/verify-app-bundle.sh /Applications/Gehenna.app
 ```
 
-GUI start/stop/reload now prefer running the daemon as your user (no sudo required).
-The app launches daemon mode through the same `GehennaApp` executable (`--gehenna-daemon-mode`)
-so TCC permissions are shared with the app bundle.
-If you want optional passwordless sudo wrappers too, add:
-```sudoers
-Defaults:chronostriker1 !requiretty
-chronostriker1 ALL=(root) NOPASSWD: /Applications/Gehenna.app/Contents/scripts/gehenna-seize.sh, /Applications/Gehenna.app/Contents/scripts/gehenna-stop.sh, /Applications/Gehenna.app/Contents/scripts/gehenna-reload.sh
+`swift build` produces executables; it does not create an installable app bundle. The packaged app starts daemon mode through its own executable so macOS permissions apply to the same app identity.
+
+## How it works
+
+The HID layer reads Tartarus events through IOKit. The daemon resolves the active profile and layer, runs the corresponding binding or macro, and emits macOS input events. The GUI exchanges status, active-app information, and control commands with the daemon over local Unix sockets.
+
+The daemon normally runs as your user. Optional seize mode requests exclusive device access; availability depends on permissions and whether another process owns the device.
+
+## Configuration
+
+Editable profiles and macros are stored in:
+
+```text
+~/Library/Application Support/Gehenna/profiles.json
+~/Library/Application Support/Gehenna/macros.json
 ```
 
-## Configuration Files
-User-writable runtime configs:
-- `~/Library/Application Support/Gehenna/profiles.json`
-- `~/Library/Application Support/Gehenna/macros.json`
+The `configs/` directory supplies default profiles, macros, and the Tartarus Windows-default map. Use the GUI to edit everyday bindings.
 
-Bundled/default fallbacks:
-- `configs/tartarus-pro.windows-default.json`
-- `configs/profiles.json`
-- `configs/macros.json`
+## Command-line tools
 
-## Useful Commands
-List devices:
-```bash
+```sh
+swift run GehennaCLI --help
 swift run GehennaCLI list --vendor 0x1532 --product 0x0244
+swift run GehennaDaemon --enable-output
 ```
 
-Lighting probe (when daemon is not seizing the device):
-```bash
-swift run GehennaCLI lighting-probe --product 0x0244 --index 1 --out /tmp/gehenna-lighting.txt
-```
+Run one input daemon at a time. Stop the GUI-managed daemon before starting a command-line instance.
 
-Lighting through daemon control:
-```bash
+To change lighting through daemon control:
+
+```sh
 swift run GehennaCLI lighting --product 0x0244 --index 0 --effect spectrum
 swift run GehennaCLI lighting --product 0x0244 --index 0 --brightness 180
 swift run GehennaCLI lighting --product 0x0244 --index 0 --static 00AAFF --readback
 ```
 
-## LaunchAgent Helpers
-```bash
-./scripts/launchd-install.sh
-./scripts/launchd-uninstall.sh
-```
+For startup at login, run `./scripts/launchd-install.sh`. To remove it, run `./scripts/launchd-uninstall.sh`. The installer records the current project or app path; rerun it if that location changes. See [LaunchAgent setup](docs/launchd.md).
 
 ## Troubleshooting
-- `Failed to open IOHIDManager (exclusive access)`:
-  another process has seized the device. Stop the daemon before direct HID probing.
-- `Failed to open IOHIDManager (IOReturn: -536870174)` (`kIOReturnNotPermitted`):
-  grant Input Monitoring to Gehenna and start from the app (non-sudo path).
-- `Seize failed for N interface(s); continuing without seize.`:
-  expected when strict seize is unavailable; daemon remains functional in fallback mode.
-- `Failed to open HID device (IOReturn: -536870207)` in strict seize:
-  run the daemon through the privileged seize script/sudoers path.
 
-## Docs
-- `docs/requirements.md`
-- `docs/architecture.md`
-- `docs/security.md`
-- `docs/roadmap.md`
-- `docs/data-model.md`
-- `docs/permissions.md`
-- `docs/poc.md`
-- `docs/input-map.md`
-- `docs/launchd.md`
-- `docs/third-party-openrazer.md`
+- **No device:** check the USB connection and run the device-list command. Other Razer models are outside the target hardware.
+- **Input Monitoring denied, kIOReturnNotPermitted:** grant Input Monitoring, restart the app, and use the normal user daemon.
+- **Bindings do not produce input:** check Accessibility permission and that output injection is enabled.
+- **Exclusive-access error:** stop any other daemon before probing or restarting.
+- **Seize unavailable:** use `--seize-fallback` to continue without exclusive access. See [permissions](docs/permissions.md) for the optional privileged path.
+
+## Development
+
+```sh
+swift test
+```
+
+The main modules are `GehennaHID` for device access, `GehennaCore` for profiles and macros, and `GehennaDaemonShared` for runtime handling. See the [data model](docs/data-model.md), [input map](docs/input-map.md), and [OpenRazer attribution](docs/third-party-openrazer.md).
