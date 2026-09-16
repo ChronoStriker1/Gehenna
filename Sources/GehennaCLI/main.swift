@@ -232,8 +232,8 @@ func sendLightingControlToDaemon(_ options: LightingOptions) -> DaemonControlRes
   guard let payload = try? JSONEncoder().encode(request) else {
     return nil
   }
-  _ = payload.withUnsafeBytes { ptr in
-    write(fd, ptr.baseAddress, payload.count)
+  guard writeAllToSocket(payload, fileDescriptor: fd) else {
+    return nil
   }
   shutdown(fd, SHUT_WR)
 

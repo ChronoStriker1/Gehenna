@@ -1,10 +1,17 @@
 #!/bin/sh
 set -eu
 
-ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-PARENT_ROOT="$(CDPATH= cd -- "$ROOT_DIR/.." && pwd)"
+ROOT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+PARENT_ROOT="$(CDPATH='' cd -- "$ROOT_DIR/.." && pwd)"
 if [ -n "${SUDO_USER:-}" ]; then
-  USER_HOME="$(eval echo "~$SUDO_USER")"
+  USER_HOME="$(
+    /usr/bin/dscacheutil -q user -a name "$SUDO_USER" \
+      | /usr/bin/awk -F ': ' '$1 == "dir" { print $2; exit }'
+  )"
+  if [ -z "$USER_HOME" ]; then
+    echo "Unable to resolve home directory for SUDO_USER=$SUDO_USER" >&2
+    exit 1
+  fi
 else
   USER_HOME="$HOME"
 fi

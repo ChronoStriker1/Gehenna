@@ -54,7 +54,6 @@ final class DaemonController: ObservableObject {
   private var lastExternalBundleId: String? = nil
   private var workspaceObserver: NSObjectProtocol? = nil
   private var statusReader: DispatchSourceRead? = nil
-  private var statusSocketFd: Int32? = nil
   private var lastKeymapPopupToken = 0
 
   @Published var startMinimized: Bool {
@@ -223,7 +222,8 @@ final class DaemonController: ObservableObject {
 
   func applyDockIconVisibility() {
     let policy: NSApplication.ActivationPolicy = hideDockIcon ? .accessory : .regular
-    _ = NSApp.setActivationPolicy(policy)
+    guard let application = NSApp, application.activationPolicy() != policy else { return }
+    _ = application.setActivationPolicy(policy)
   }
 
   private static func currentSystemRunAtLoginState() -> Bool {
@@ -491,7 +491,6 @@ final class DaemonController: ObservableObject {
     guard statusReader == nil else { return }
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else { return }
-    statusSocketFd = fd
 
     var addr = sockaddr_un()
     addr.sun_family = sa_family_t(AF_UNIX)
@@ -514,7 +513,6 @@ final class DaemonController: ObservableObject {
     }
     guard connectResult == 0 else {
       close(fd)
-      statusSocketFd = nil
       return
     }
 
@@ -528,17 +526,16 @@ final class DaemonController: ObservableObject {
         return
       }
       buffer.append(contentsOf: temp.prefix(count))
-      while buffer.count >= 4 {
-        let lengthData = buffer.prefix(4)
-        let length = lengthData.withUnsafeBytes { ptr -> UInt32 in
-          let value = ptr.load(as: UInt32.self)
-          return UInt32(bigEndian: value)
+      while buffer.count >= DaemonStatusFrame.headerSize {
+        guard let length = DaemonStatusFrame.payloadLength(from: buffer) else {
+          self?.resetStatusSocket()
+          return
         }
-        let total = 4 + Int(length)
+        let total = DaemonStatusFrame.headerSize + length
         if buffer.count < total {
           break
         }
-        let payload = buffer.subdata(in: 4..<total)
+        let payload = buffer.subdata(in: DaemonStatusFrame.headerSize..<total)
         buffer.removeSubrange(0..<total)
         if let decoded = try? JSONDecoder().decode(DaemonStatus.self, from: payload) {
           self?.applyStatus(decoded)
@@ -568,10 +565,6 @@ final class DaemonController: ObservableObject {
   private func resetStatusSocket() {
     statusReader?.cancel()
     statusReader = nil
-    if let fd = statusSocketFd {
-      close(fd)
-    }
-    statusSocketFd = nil
   }
 
   func updateActiveBundleId() {
@@ -648,8 +641,10 @@ final class DaemonController: ObservableObject {
       activeAppStatus = "Failed to encode bundle id."
       return
     }
-    _ = data.withUnsafeBytes { ptr in
-      write(fd, ptr.baseAddress, data.count)
+    guard writeAllToSocket(data, fileDescriptor: fd) else {
+      close(fd)
+      activeAppStatus = "Failed to send active app."
+      return
     }
     close(fd)
     activeBundleId = bundleId
@@ -661,14 +656,31 @@ final class DaemonController: ObservableObject {
       logText = "No log found yet."
       return
     }
-    guard let data = try? Data(contentsOf: logURL),
-          let text = String(data: data, encoding: .utf8) else {
+    guard let text = readLogTail(from: logURL) else {
       logText = "No log found yet."
       return
     }
     let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
     let tail = lines.suffix(200).joined(separator: "\n")
     logText = tail
+  }
+
+  private func readLogTail(from url: URL, maximumBytes: UInt64 = 128 * 1024) -> String? {
+    guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+    defer { try? handle.close() }
+    guard let fileSize = try? handle.seekToEnd() else { return nil }
+    let offset = fileSize > maximumBytes ? fileSize - maximumBytes : 0
+    do {
+      try handle.seek(toOffset: offset)
+      guard let data = try handle.readToEnd() else { return "" }
+      var text = String(decoding: data, as: UTF8.self)
+      if offset > 0, let firstNewline = text.firstIndex(of: "\n") {
+        text.removeSubrange(...firstNewline)
+      }
+      return text
+    } catch {
+      return nil
+    }
   }
 
   func clearLog() {
@@ -806,8 +818,9 @@ final class DaemonController: ObservableObject {
       lightingDiagnostics = "Failed to encode lighting request."
       return
     }
-    _ = payload.withUnsafeBytes { ptr in
-      write(fd, ptr.baseAddress, payload.count)
+    guard writeAllToSocket(payload, fileDescriptor: fd) else {
+      lightingDiagnostics = "Failed to send lighting request."
+      return
     }
     shutdown(fd, SHUT_WR)
 
@@ -1743,7 +1756,7 @@ struct KeymapView: View {
     let url = macrosURL()
     do {
       let library = try loader.load(from: url)
-      macrosLookup = Dictionary(uniqueKeysWithValues: library.macros.map { ($0.id, $0) })
+      macrosLookup = library.macrosByID
     } catch {
       // leave lookup empty if missing
     }
@@ -2017,7 +2030,7 @@ struct KeymapPopupView: View {
     let loader = MacroLibraryLoader()
     let url = macrosURL()
     if let library = try? loader.load(from: url) {
-      macrosLookup = Dictionary(uniqueKeysWithValues: library.macros.map { ($0.id, $0) })
+      macrosLookup = library.macrosByID
     }
   }
 
@@ -3351,6 +3364,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     controller.startAutoRefresh()
     controller.updateActiveBundleId()
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+      // SwiftUI creates its WindowGroup after the launch callbacks and can restore
+      // the regular activation policy while doing so. Reapply the user's choice
+      // once scene restoration has completed.
+      self.controller.applyDockIconVisibility()
       self.applyWindowBehavior()
     }
     if controller.autoStartDaemon {
@@ -3362,6 +3379,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         self?.refreshMenuStatus()
       }
     }
+  }
+
+  func applicationDidBecomeActive(_ notification: Notification) {
+    guard daemonModeArgumentsFromCommandLine() == nil else { return }
+    // Login-item restoration can activate the app after didFinishLaunching.
+    // Keep that activation from bringing a hidden Dock icon back.
+    controller.applyDockIconVisibility()
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

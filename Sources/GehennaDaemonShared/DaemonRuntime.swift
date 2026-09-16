@@ -307,6 +307,10 @@ final class StatusPublisher {
     queue.sync {
       var one: Int32 = 1
       _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+      let flags = fcntl(fd, F_GETFL)
+      if flags >= 0 {
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+      }
       clients.append(fd)
     }
   }
@@ -319,17 +323,14 @@ final class StatusPublisher {
     queue.sync {
       for fd in clients {
         var length = UInt32(payload.count).bigEndian
-        let headerResult = withUnsafeBytes(of: &length) { ptr in
-          write(fd, ptr.baseAddress, ptr.count)
+        let header = withUnsafeBytes(of: &length) { bytes in
+          Data(bytes)
         }
-        if headerResult != MemoryLayout<UInt32>.size {
+        if !writeAllToSocket(header, fileDescriptor: fd) {
           closed.append(fd)
           continue
         }
-        let bodyResult = payload.withUnsafeBytes { ptr in
-          write(fd, ptr.baseAddress, payload.count)
-        }
-        if bodyResult != payload.count {
+        if !writeAllToSocket(payload, fileDescriptor: fd) {
           closed.append(fd)
         }
       }
@@ -679,9 +680,7 @@ func startControlServer(
       }
 
       if let payload = try? JSONEncoder().encode(response) {
-        _ = payload.withUnsafeBytes { ptr in
-          write(client, ptr.baseAddress, payload.count)
-        }
+        _ = writeAllToSocket(payload, fileDescriptor: client)
       }
 
       close(client)
@@ -932,6 +931,18 @@ final class KeyEventTap {
   }
 }
 
+final class RunLoopTimerTarget: NSObject {
+  private let action: () -> Void
+
+  init(action: @escaping () -> Void) {
+    self.action = action
+  }
+
+  @objc func fire(_ timer: Timer) {
+    action()
+  }
+}
+
 final class MacroRunner {
   private let injector: EventInjector
 
@@ -999,12 +1010,13 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   // currentLayer/layerHoldActive initialized above for status reporting.
   let injector = EventInjector()
   let macroRunner = MacroRunner(injector: injector)
-  let macroLookup = Dictionary(uniqueKeysWithValues: macros.macros.map { ($0.id, $0) })
+  let macroLookup = macros.macrosByID
   let runtime = RuntimeState(profilesConfig: profiles, macroLookup: macroLookup)
   let enableOutput = config.enableOutput && profiles != nil
   let suppressor = EventSuppressor(window: 0.15)
   let suppressedKeys = SuppressedKeySet()
   var eventTap: KeyEventTap?
+  let daemonRunLoop = CFRunLoopGetCurrent()
   var tartarusKeyboardType: Int? = config.suppressKeyboardType
   let openOptions = config.seize
     ? IOOptionBits(kIOHIDOptionsTypeSeizeDevice)
@@ -1013,8 +1025,9 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   var lastBundleId: String? = nil
   let activeAppState = ActiveAppState()
   let statusPublisher = StatusPublisher()
+  let lightingLock = NSLock()
   var keymapPopupToken = 0
-  var layerHoldTimer: DispatchSourceTimer?
+  var layerHoldTimer: Timer?
   var layerPopupTriggered = false
   var keymapPopupVisible = false
   var dpadPressed: Set<String> = []
@@ -1024,6 +1037,11 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
 
   if config.enableOutput && profiles == nil {
     print("Output enabled but no profiles loaded. Output will remain disabled.")
+  }
+
+  func performOnDaemonRunLoop(_ work: @escaping () -> Void) {
+    CFRunLoopPerformBlock(daemonRunLoop, CFRunLoopMode.commonModes.rawValue, work)
+    CFRunLoopWakeUp(daemonRunLoop)
   }
 
   func publishStatus(lastEvent: String?) {
@@ -1053,8 +1071,10 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     return
   }
   if let server = startActiveAppServer(state: activeAppState, onUpdate: { newBundleId in
-    if newBundleId != lastBundleId {
-      publishStatus(lastEvent: "app switched")
+    performOnDaemonRunLoop {
+      if newBundleId != lastBundleId {
+        publishStatus(lastEvent: "app switched")
+      }
     }
   }) {
     listeners.append(server)
@@ -1077,6 +1097,8 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
 
   @discardableResult
   func writeLightingReport(_ request: [UInt8], eventName: String) -> [UInt8]? {
+    lightingLock.lock()
+    defer { lightingLock.unlock() }
     guard config.enableLighting else {
       return nil
     }
@@ -1239,12 +1261,6 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     }
 
     return DaemonControlResponse(ok: true, message: summary.joined(separator: " | "), readbackHex: readbackHex)
-  }
-
-  if let controlServer = startControlServer(handler: { request in
-    handleLightingControl(request)
-  }) {
-    listeners.append(controlServer)
   }
 
   func toggleLayerIfNeeded() {
@@ -1598,10 +1614,8 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
               layerHoldActive = true
               layerUsedAsModifier = false
               layerPopupTriggered = false
-              layerHoldTimer?.cancel()
-              let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-              timer.schedule(deadline: .now() + 5.0)
-              timer.setEventHandler {
+              layerHoldTimer?.invalidate()
+              let timerTarget = RunLoopTimerTarget {
                 if layerHoldActive && !layerPopupTriggered {
                   layerPopupTriggered = true
                   keymapPopupVisible = true
@@ -1609,14 +1623,21 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
                   publishStatus(lastEvent: "keymap popup")
                 }
               }
+              let timer = Timer(
+                timeInterval: 5.0,
+                target: timerTarget,
+                selector: #selector(RunLoopTimerTarget.fire(_:)),
+                userInfo: nil,
+                repeats: false
+              )
               layerHoldTimer = timer
-              timer.resume()
+              RunLoop.current.add(timer, forMode: .common)
               if config.logInputEvents {
                 print("[layer] hold start")
               }
             } else if !hasLayerNow && hadLayer {
               layerHoldActive = false
-              layerHoldTimer?.cancel()
+              layerHoldTimer?.invalidate()
               layerHoldTimer = nil
               if !layerPopupTriggered {
                 toggleLayerIfNeeded()
@@ -1781,6 +1802,12 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     applyLayerLighting(currentLayer)
   }
 
+  if let controlServer = startControlServer(handler: { request in
+    handleLightingControl(request)
+  }) {
+    listeners.append(controlServer)
+  }
+
   if listeners.isEmpty {
     print("No listeners started. Check mapping inputs.")
     publishStatus(lastEvent: "no listeners started")
@@ -1790,20 +1817,23 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   let signalSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
   signal(SIGINT, SIG_IGN)
   signalSource.setEventHandler {
-    eventTap?.stop()
-    CFRunLoopStop(CFRunLoopGetCurrent())
+    performOnDaemonRunLoop {
+      eventTap?.stop()
+      CFRunLoopStop(daemonRunLoop)
+    }
   }
   signalSource.resume()
 
   let reloadSource = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
   signal(SIGUSR1, SIG_IGN)
   reloadSource.setEventHandler {
-    let profiles = try? loadProfiles(config: config)
-    let macros = (try? loadMacros(config: config)) ?? MacroLibrary(macros: [])
-    let updatedMacros = Dictionary(uniqueKeysWithValues: macros.macros.map { ($0.id, $0) })
-    runtime.update(profilesConfig: profiles, macroLookup: updatedMacros)
-    print("[reload] profiles and macros reloaded")
-    publishStatus(lastEvent: "reloaded profiles/macros")
+    performOnDaemonRunLoop {
+      let profiles = try? loadProfiles(config: config)
+      let macros = (try? loadMacros(config: config)) ?? MacroLibrary(macros: [])
+      runtime.update(profilesConfig: profiles, macroLookup: macros.macrosByID)
+      print("[reload] profiles and macros reloaded")
+      publishStatus(lastEvent: "reloaded profiles/macros")
+    }
   }
   reloadSource.resume()
 
