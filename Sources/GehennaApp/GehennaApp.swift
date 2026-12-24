@@ -554,11 +554,11 @@ final class DaemonController: ObservableObject {
 
   @MainActor
   private func applyStatus(_ decoded: DaemonStatus) {
-    currentLayer = decoded.layer
-    deviceConnected = decoded.connected
-    lastEvent = decoded.lastEvent
-    profileName = decoded.profileName
-    showKeymapPopup = decoded.keymapPopupVisible
+    if currentLayer != decoded.layer { currentLayer = decoded.layer }
+    if deviceConnected != decoded.connected { deviceConnected = decoded.connected }
+    if lastEvent != decoded.lastEvent { lastEvent = decoded.lastEvent }
+    if profileName != decoded.profileName { profileName = decoded.profileName }
+    if showKeymapPopup != decoded.keymapPopupVisible { showKeymapPopup = decoded.keymapPopupVisible }
     if let token = decoded.keymapPopupToken, token > lastKeymapPopupToken {
       lastKeymapPopupToken = token
     }
@@ -841,7 +841,7 @@ final class DaemonController: ObservableObject {
 }
 
 struct ContentView: View {
-  @ObservedObject private var controller = DaemonController.shared
+  private let controller = DaemonController.shared
 
   var body: some View {
     TabView {
@@ -858,7 +858,7 @@ struct ContentView: View {
     .onAppear {
       controller.startAutoRefresh()
     }
-    .onChange(of: controller.showKeymapPopup) { visible in
+    .onReceive(controller.$showKeymapPopup.dropFirst()) { visible in
       if visible {
         KeymapPopupWindowController.shared.show()
       } else {
@@ -1069,7 +1069,9 @@ struct StatusView: View {
 }
 
 struct LightingView: View {
-  @ObservedObject private var controller = DaemonController.shared
+  private let controller = DaemonController.shared
+  @State private var diagnostics = ""
+  @State private var readbackHex: String?
   @State private var liveBrightness = 180.0
   @State private var selectedEffectRaw = TartarusProLightingEffect.spectrum.rawValue
   @State private var liveEffectColor1 = "00FF00"
@@ -1171,14 +1173,14 @@ struct LightingView: View {
         Button("Diagnostics") {
           controller.lightingDiagnosticsReadback()
         }
-        if let readback = controller.lightingReadbackHex {
+        if let readback = readbackHex {
           Text("Readback: \(readback)")
             .font(.system(.footnote, design: .monospaced))
             .foregroundStyle(.secondary)
         }
       }
 
-      Text(controller.lightingDiagnostics)
+      Text(diagnostics)
         .font(.footnote)
         .foregroundStyle(.secondary)
 
@@ -1196,6 +1198,8 @@ struct LightingView: View {
     .onChange(of: selectedEffectRaw) { _ in
       clampSpeedForSelectedEffect()
     }
+    .onReceive(controller.$lightingDiagnostics) { diagnostics = $0 }
+    .onReceive(controller.$lightingReadbackHex) { readbackHex = $0 }
   }
 
   private func effectLabel(_ effect: TartarusProLightingEffect) -> String {
@@ -1278,7 +1282,7 @@ struct LightingView: View {
 }
 
 struct KeymapView: View {
-  @ObservedObject private var controller = DaemonController.shared
+  private let controller = DaemonController.shared
   @State private var layoutRows: [[String]] = []
   @State private var labels: [String: String] = [:]
   @State private var mappingStatus = "Not loaded"
