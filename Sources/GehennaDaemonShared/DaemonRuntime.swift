@@ -901,10 +901,10 @@ final class KeyEventTap {
       eventsOfInterest: CGEventMask(mask),
       callback: { proxy, type, event, userInfo in
         guard let userInfo else {
-          return Unmanaged.passRetained(event)
+          return Unmanaged.passUnretained(event)
         }
         let tap = Unmanaged<KeyEventTap>.fromOpaque(userInfo).takeUnretainedValue()
-        return tap.handler(type, event) ?? Unmanaged.passRetained(event)
+        return tap.handler(type, event) ?? Unmanaged.passUnretained(event)
       },
       userInfo: Unmanaged.passUnretained(self).toOpaque()
     ) else {
@@ -1431,7 +1431,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   if enableOutput {
     eventTap = KeyEventTap { type, event in
       guard type == .keyDown || type == .keyUp else {
-        return Unmanaged.passRetained(event)
+        return Unmanaged.passUnretained(event)
       }
 
       let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
@@ -1445,11 +1445,11 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
       }
 
       if event.getIntegerValueField(.eventSourceUserData) == EventInjector.sourceTag {
-        return Unmanaged.passRetained(event)
+        return Unmanaged.passUnretained(event)
       }
 
       guard let usage = keyCodeToUsage(keyCode) else {
-        return Unmanaged.passRetained(event)
+        return Unmanaged.passUnretained(event)
       }
 
       if config.logKeyboardType {
@@ -1505,7 +1505,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
         }
       }
 
-      return Unmanaged.passRetained(event)
+      return Unmanaged.passUnretained(event)
     }
     eventTap?.start()
   }

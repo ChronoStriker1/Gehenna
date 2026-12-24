@@ -2260,7 +2260,7 @@ final class MacroRecorder: ObservableObject {
 
     let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
     let callback: CGEventTapCallBack = { _, type, event, refcon in
-      guard let refcon else { return Unmanaged.passRetained(event) }
+      guard let refcon else { return Unmanaged.passUnretained(event) }
       let recorder = Unmanaged<MacroRecorder>.fromOpaque(refcon).takeUnretainedValue()
       return recorder.handle(type: type, event: event)
     }
@@ -2308,34 +2308,34 @@ final class MacroRecorder: ObservableObject {
       if let tap {
         CGEvent.tapEnable(tap: tap, enable: true)
       }
-      return Unmanaged.passRetained(event)
+      return Unmanaged.passUnretained(event)
     }
 
     guard isRecording else {
-      return Unmanaged.passRetained(event)
+      return Unmanaged.passUnretained(event)
     }
 
     if type != .keyDown && type != .keyUp {
-      return Unmanaged.passRetained(event)
+      return Unmanaged.passUnretained(event)
     }
 
     let sourceTag = event.getIntegerValueField(.eventSourceUserData)
     if sourceTag == MacroRecorder.injectorSourceTag {
-      return Unmanaged.passRetained(event)
+      return Unmanaged.passUnretained(event)
     }
 
     let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
     if isRepeat && type == .keyDown {
-      return Unmanaged.passRetained(event)
+      return Unmanaged.passUnretained(event)
     }
 
     let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
     guard let usage = HIDKeyMap.usage(forKeyCode: keyCode) else {
-      return Unmanaged.passRetained(event)
+      return Unmanaged.passUnretained(event)
     }
 
     if usage >= 0xE0 && usage <= 0xE7 {
-      return Unmanaged.passRetained(event)
+      return Unmanaged.passUnretained(event)
     }
 
     let now = CFAbsoluteTimeGetCurrent()
@@ -2350,7 +2350,7 @@ final class MacroRecorder: ObservableObject {
     let modifiers = normalizedModifiers(modifiersFromFlags(event.flags))
     let stepType: MacroStepType = (type == .keyDown) ? .keyDown : .keyUp
     steps.append(MacroStep(type: stepType, keyCode: usage, modifiers: modifiers.isEmpty ? nil : modifiers))
-    return Unmanaged.passRetained(event)
+    return Unmanaged.passUnretained(event)
   }
 
   private func modifiersFromFlags(_ flags: CGEventFlags) -> [HIDModifier] {
