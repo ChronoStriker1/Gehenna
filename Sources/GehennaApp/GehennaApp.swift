@@ -989,9 +989,6 @@ struct LightingView: View {
       Text("Layer LEDs follow the active Tartarus layer automatically.")
         .font(.footnote)
         .foregroundStyle(.secondary)
-      Text("Manual layer/static LED override is disabled.")
-        .font(.footnote)
-        .foregroundStyle(.secondary)
 
       Divider()
       Text("Last applied settings are remembered and used when starting the daemon.")
