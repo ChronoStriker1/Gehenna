@@ -109,7 +109,7 @@ func parseArgs(arguments: [String]) -> DaemonConfig {
   var enableOutput = false
   var seize = false
   var suppressMapped = false
-  var injectOnRelease = false
+  var injectOnRelease = true
   var logKeyboardType = false
   var suppressKeyboardType: Int?
   var logTapAll = false
@@ -785,6 +785,17 @@ struct HeldInputs {
     actions[inputId] = current
     return current
   }
+
+  func heldAction(for inputId: String) -> Action? {
+    actions[inputId]
+  }
+
+  mutating func releaseAll() -> [Action] {
+    let released = actions.keys.sorted().compactMap { actions[$0] }
+    actions.removeAll()
+    dpad.removeAll()
+    return released
+  }
 }
 
 func cgFlags(from modifiers: [HIDModifier]?) -> CGEventFlags {
@@ -804,7 +815,13 @@ func cgFlags(from modifiers: [HIDModifier]?) -> CGEventFlags {
   return flags
 }
 
-final class EventInjector: @unchecked Sendable {
+protocol EventInjecting: AnyObject, Sendable {
+  func sendKey(usage: Int, modifiers: [HIDModifier]?, isDown: Bool)
+  func sendKeyPress(usage: Int, modifiers: [HIDModifier]?)
+  func sendScroll(delta: Int)
+}
+
+final class EventInjector: EventInjecting, @unchecked Sendable {
   static let sourceTag: Int64 = 0x4745484E
   private let source = CGEventSource(stateID: .hidSystemState)
 
@@ -961,20 +978,60 @@ final class KeyEventTap {
   }
 }
 
-final class MacroRunner {
-  private let injector: EventInjector
+final class MacroRunner: @unchecked Sendable {
+  private struct HeldKey: Hashable {
+    let usage: Int
+    let modifiers: [HIDModifier]
+  }
 
-  init(injector: EventInjector) {
+  private let injector: EventInjecting
+  private let queue: DispatchQueue
+  private let stateQueue = DispatchQueue(label: "gehenna.macro-runner.state")
+  private var activeTimers: [UUID: DispatchSourceTimer] = [:]
+  private var heldKeyCounts: [HeldKey: Int] = [:]
+  private var generation: UInt64 = 0
+
+  init(injector: EventInjecting, queue: DispatchQueue = .main) {
     self.injector = injector
+    self.queue = queue
+  }
+
+  private func emitStep(usage: Int, modifiers: [HIDModifier]?, isDown: Bool, expectedGeneration: UInt64) {
+    let key = HeldKey(usage: usage, modifiers: normalizedModifiers(modifiers))
+    let shouldSend = stateQueue.sync { () -> Bool in
+      guard generation == expectedGeneration else {
+        return false
+      }
+      if isDown {
+        heldKeyCounts[key, default: 0] += 1
+      } else if let count = heldKeyCounts[key] {
+        if count <= 1 {
+          heldKeyCounts.removeValue(forKey: key)
+        } else {
+          heldKeyCounts[key] = count - 1
+        }
+      }
+      return true
+    }
+    guard shouldSend else {
+      return
+    }
+    injector.sendKey(usage: usage, modifiers: modifiers, isDown: isDown)
   }
 
   func run(_ macro: Macro) {
     let start = DispatchTime.now()
+    let runGeneration = stateQueue.sync { generation }
     let timeline = Self.timeline(for: macro)
     let immediate = timeline.prefix { $0.offsetMs == 0 }
     for step in immediate {
-      DispatchQueue.main.async { [injector] in
-        injector.sendKey(usage: step.keyCode, modifiers: step.modifiers, isDown: step.isDown)
+      queue.async { [self] in
+        self.emitStep(
+          usage: step.keyCode,
+          modifiers: step.modifiers,
+          isDown: step.isDown,
+          expectedGeneration: runGeneration
+        )
       }
     }
 
@@ -982,21 +1039,65 @@ final class MacroRunner {
     guard next < timeline.count else {
       return
     }
-    let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
-    timer.setEventHandler { [injector] in
+    let timerId = UUID()
+    let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
+    stateQueue.sync {
+      activeTimers[timerId] = timer
+    }
+    timer.setEventHandler { [self] in
+      let isActive = stateQueue.sync {
+        generation == runGeneration && activeTimers[timerId] != nil
+      }
+      guard isActive else {
+        return
+      }
       while next < timeline.count, start + .milliseconds(timeline[next].offsetMs) <= .now() {
         let step = timeline[next]
-        injector.sendKey(usage: step.keyCode, modifiers: step.modifiers, isDown: step.isDown)
+        self.emitStep(
+          usage: step.keyCode,
+          modifiers: step.modifiers,
+          isDown: step.isDown,
+          expectedGeneration: runGeneration
+        )
         next += 1
       }
       if next < timeline.count {
         timer.schedule(deadline: start + .milliseconds(timeline[next].offsetMs), leeway: .nanoseconds(0))
       } else {
+        stateQueue.sync {
+          _ = activeTimers.removeValue(forKey: timerId)
+        }
         timer.cancel()
       }
     }
     timer.schedule(deadline: start + .milliseconds(timeline[next].offsetMs), leeway: .nanoseconds(0))
     timer.resume()
+  }
+
+  func stopAll() {
+    let (timers, remaining) = stateQueue.sync { () -> ([DispatchSourceTimer], [HeldKey]) in
+      generation &+= 1
+      let timers = Array(activeTimers.values)
+      activeTimers.removeAll()
+      let remaining = Array(heldKeyCounts.keys).sorted { lhs, rhs in
+        if lhs.usage != rhs.usage {
+          return lhs.usage < rhs.usage
+        }
+        return lhs.modifiers.map(\.rawValue).joined() < rhs.modifiers.map(\.rawValue).joined()
+      }
+      heldKeyCounts.removeAll()
+      return (timers, remaining)
+    }
+    for timer in timers {
+      timer.cancel()
+    }
+    for key in remaining {
+      injector.sendKey(
+        usage: key.usage,
+        modifiers: key.modifiers.isEmpty ? nil : key.modifiers,
+        isDown: false
+      )
+    }
   }
 
   static func timeline(
@@ -1016,6 +1117,197 @@ final class MacroRunner {
       }
     }
     return timeline
+  }
+}
+
+final class ActionDispatcher {
+  private let injector: EventInjecting
+  private let macroRunner: MacroRunner
+  private let injectOnRelease: Bool
+  private var heldInputs = HeldInputs()
+  private var lastDpadEffective: String?
+
+  init(
+    injector: EventInjecting,
+    macroRunner: MacroRunner,
+    injectOnRelease: Bool = true
+  ) {
+    self.injector = injector
+    self.macroRunner = macroRunner
+    self.injectOnRelease = injectOnRelease
+  }
+
+  private func effectiveDpadInput() -> String? {
+    let up = heldInputs.dpad.contains("dpad.up")
+    let down = heldInputs.dpad.contains("dpad.down")
+    let left = heldInputs.dpad.contains("dpad.left")
+    let right = heldInputs.dpad.contains("dpad.right")
+    if up && left { return "dpad.up_left" }
+    if up && right { return "dpad.up_right" }
+    if down && left { return "dpad.down_left" }
+    if down && right { return "dpad.down_right" }
+    if up { return "dpad.up" }
+    if down { return "dpad.down" }
+    if left { return "dpad.left" }
+    if right { return "dpad.right" }
+    return nil
+  }
+
+  func executeAction(
+    inputId: String,
+    state: String,
+    layer: Int,
+    profile: LayeredProfile?,
+    macroLookup: [UUID: Macro]
+  ) {
+    let current = profile.flatMap { resolveAction(profile: $0, layer: layer, inputId: inputId) }
+    if state == "pressed",
+       let previous = heldInputs.heldAction(for: inputId),
+       previous != current,
+       previous.type == .key,
+       injectOnRelease,
+       let previousKeyCode = previous.keyCode {
+      injector.sendKey(usage: previousKeyCode, modifiers: previous.modifiers, isDown: false)
+    }
+
+    guard let action = heldInputs.action(inputId: inputId, state: state, current: current) else {
+      return
+    }
+
+    switch action.type {
+    case .disabled:
+      return
+    case .key:
+      if state == "released" && !injectOnRelease {
+        return
+      }
+      guard let keyCode = action.keyCode else {
+        return
+      }
+      let isDown = state == "pressed"
+      injector.sendKey(usage: keyCode, modifiers: action.modifiers, isDown: isDown)
+    case .macro:
+      guard state == "pressed" else {
+        return
+      }
+      guard let macroId = action.macroId, let macro = macroLookup[macroId] else {
+        return
+      }
+      macroRunner.run(macro)
+    case .scroll:
+      return
+    }
+  }
+
+  private func handleDpad(
+    inputId: String,
+    state: String,
+    mode: DPadMode,
+    layer: Int,
+    profile: LayeredProfile?,
+    macroLookup: [UUID: Macro]
+  ) -> Bool {
+    let baseIds: Set<String> = ["dpad.up", "dpad.down", "dpad.left", "dpad.right"]
+    guard baseIds.contains(inputId) else { return false }
+    if heldInputs.updateDpad(inputId: inputId, state: state, mode: mode) == .fourWay {
+      return false
+    }
+    let effective = effectiveDpadInput()
+    if effective != lastDpadEffective {
+      if let prev = lastDpadEffective {
+        executeAction(inputId: prev, state: "released", layer: layer, profile: profile, macroLookup: macroLookup)
+      }
+      if let next = effective {
+        executeAction(inputId: next, state: "pressed", layer: layer, profile: profile, macroLookup: macroLookup)
+      }
+      lastDpadEffective = effective
+    }
+    return true
+  }
+
+  func handleAction(
+    inputId: String,
+    state: String,
+    layer: Int,
+    profile: LayeredProfile?,
+    macroLookup: [UUID: Macro]
+  ) {
+    let dpadMode = profile?.dpadMode ?? .fourWay
+    if handleDpad(inputId: inputId, state: state, mode: dpadMode, layer: layer, profile: profile, macroLookup: macroLookup) {
+      return
+    }
+    executeAction(inputId: inputId, state: state, layer: layer, profile: profile, macroLookup: macroLookup)
+  }
+
+  func handleAxisAction(
+    inputId: String,
+    value: Int,
+    layer: Int,
+    profile: LayeredProfile?,
+    macroLookup: [UUID: Macro]
+  ) {
+    guard let profile else {
+      return
+    }
+    let directionId: String?
+    if value > 0 {
+      directionId = "wheel.up"
+    } else if value < 0 {
+      directionId = "wheel.down"
+    } else {
+      directionId = nil
+    }
+
+    if let dir = directionId,
+       let dirAction = resolveAction(profile: profile, layer: layer, inputId: dir),
+       dirAction.type != .disabled {
+      switch dirAction.type {
+      case .disabled:
+        return
+      case .key:
+        guard let keyCode = dirAction.keyCode else { return }
+        injector.sendKeyPress(usage: keyCode, modifiers: dirAction.modifiers)
+      case .macro:
+        guard let macroId = dirAction.macroId, let macro = macroLookup[macroId] else { return }
+        macroRunner.run(macro)
+      case .scroll:
+        let multiplier = dirAction.scrollMultiplier ?? 1
+        injector.sendScroll(delta: value * multiplier)
+      }
+      return
+    }
+
+    guard let action = resolveAction(profile: profile, layer: layer, inputId: inputId) else {
+      return
+    }
+
+    switch action.type {
+    case .disabled:
+      return
+    case .key:
+      guard let keyCode = action.keyCode else { return }
+      injector.sendKeyPress(usage: keyCode, modifiers: action.modifiers)
+    case .macro:
+      guard let macroId = action.macroId, let macro = macroLookup[macroId] else { return }
+      macroRunner.run(macro)
+    case .scroll:
+      let multiplier = action.scrollMultiplier ?? 1
+      injector.sendScroll(delta: value * multiplier)
+    }
+  }
+
+  func releaseAll() {
+    let held = heldInputs.releaseAll()
+    lastDpadEffective = nil
+    if injectOnRelease {
+      for action in held where action.type == .key {
+        guard let keyCode = action.keyCode else {
+          continue
+        }
+        injector.sendKey(usage: keyCode, modifiers: action.modifiers, isDown: false)
+      }
+    }
+    macroRunner.stopAll()
   }
 }
 
@@ -1059,6 +1351,11 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   // currentLayer/layerHoldActive initialized above for status reporting.
   let injector = EventInjector()
   let macroRunner = MacroRunner(injector: injector)
+  let dispatcher = ActionDispatcher(
+    injector: injector,
+    macroRunner: macroRunner,
+    injectOnRelease: config.injectOnRelease
+  )
   let macroLookup = Dictionary(uniqueKeysWithValues: macros.macros.map { ($0.id, $0) })
   let runtime = RuntimeState(profilesConfig: profiles, macroLookup: macroLookup)
   let enableOutput = config.enableOutput && profiles != nil
@@ -1078,8 +1375,6 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   var layerHoldTimer: DispatchSourceTimer?
   var layerPopupTriggered = false
   var keymapPopupVisible = false
-  var heldInputs = HeldInputs()
-  var lastDpadEffective: String? = nil
   var lightingListeners: [HIDInputListener] = []
   var activeLightingListenerIndex = 0
 
@@ -1334,134 +1629,20 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     return currentLayer
   }
 
-  func effectiveDpadInput() -> String? {
-    let up = heldInputs.dpad.contains("dpad.up")
-    let down = heldInputs.dpad.contains("dpad.down")
-    let left = heldInputs.dpad.contains("dpad.left")
-    let right = heldInputs.dpad.contains("dpad.right")
-    if up && left { return "dpad.up_left" }
-    if up && right { return "dpad.up_right" }
-    if down && left { return "dpad.down_left" }
-    if down && right { return "dpad.down_right" }
-    if up { return "dpad.up" }
-    if down { return "dpad.down" }
-    if left { return "dpad.left" }
-    if right { return "dpad.right" }
-    return nil
-  }
-
-  func executeAction(
-    inputId: String,
-    state: String,
-    profile: LayeredProfile?,
-    macroLookup: [UUID: Macro]
-  ) {
-    let current = profile.flatMap { resolveAction(profile: $0, layer: effectiveLayer(), inputId: inputId) }
-    guard let action = heldInputs.action(inputId: inputId, state: state, current: current) else {
-      return
-    }
-
-    switch action.type {
-    case .disabled:
-      return
-    case .key:
-      if state == "released" && !config.injectOnRelease {
-        return
-      }
-      guard let keyCode = action.keyCode else {
-        return
-      }
-      let isDown = state == "pressed"
-      injector.sendKey(usage: keyCode, modifiers: action.modifiers, isDown: isDown)
-    case .macro:
-      guard state == "pressed" else {
-        return
-      }
-      guard let macroId = action.macroId, let macro = macroLookup[macroId] else {
-        return
-      }
-      macroRunner.run(macro)
-    case .scroll:
-      return
-    }
-  }
-
-  func handleDpad(
-    inputId: String,
-    state: String,
-    mode: DPadMode,
-    profile: LayeredProfile?,
-    macroLookup: [UUID: Macro]
-  ) -> Bool {
-    let baseIds: Set<String> = ["dpad.up", "dpad.down", "dpad.left", "dpad.right"]
-    guard baseIds.contains(inputId) else { return false }
-    if heldInputs.updateDpad(inputId: inputId, state: state, mode: mode) == .fourWay {
-      return false
-    }
-    let effective = effectiveDpadInput()
-    if effective != lastDpadEffective {
-      if let prev = lastDpadEffective {
-        executeAction(inputId: prev, state: "released", profile: profile, macroLookup: macroLookup)
-      }
-      if let next = effective {
-        executeAction(inputId: next, state: "pressed", profile: profile, macroLookup: macroLookup)
-      }
-      lastDpadEffective = effective
-    }
-    return true
-  }
-
   func handleAxisAction(inputId: String, value: Int) {
     let (profilesConfig, macroLookup) = runtime.snapshot()
     let bundleId = activeAppState.get()
-    guard enableOutput, let profile = resolveProfile(config: profilesConfig, bundleId: bundleId) else {
+    guard enableOutput else {
       return
     }
-    let directionId: String?
-    if value > 0 {
-      directionId = "wheel.up"
-    } else if value < 0 {
-      directionId = "wheel.down"
-    } else {
-      directionId = nil
-    }
-
-    if let dir = directionId,
-       let dirAction = resolveAction(profile: profile, layer: effectiveLayer(), inputId: dir),
-       dirAction.type != .disabled {
-      switch dirAction.type {
-      case .disabled:
-        return
-      case .key:
-        guard let keyCode = dirAction.keyCode else { return }
-        injector.sendKeyPress(usage: keyCode, modifiers: dirAction.modifiers)
-      case .macro:
-        guard let macroId = dirAction.macroId, let macro = macroLookup[macroId] else { return }
-        macroRunner.run(macro)
-      case .scroll:
-        let multiplier = dirAction.scrollMultiplier ?? 1
-        injector.sendScroll(delta: value * multiplier)
-      }
-      return
-    }
-
-    guard let action = resolveAction(profile: profile, layer: effectiveLayer(), inputId: inputId) else {
-      return
-    }
-
-    switch action.type {
-    case .disabled:
-      return
-    case .key:
-      guard let keyCode = action.keyCode else { return }
-      injector.sendKeyPress(usage: keyCode, modifiers: action.modifiers)
-    case .macro:
-      guard let macroId = action.macroId, let macro = macroLookup[macroId] else { return }
-      macroRunner.run(macro)
-    case .scroll:
-      let multiplier = action.scrollMultiplier ?? 1
-      injector.sendScroll(delta: value * multiplier)
-    }
+    let profile = resolveProfile(config: profilesConfig, bundleId: bundleId)
+    dispatcher.handleAxisAction(
+      inputId: inputId,
+      value: value,
+      layer: effectiveLayer(),
+      profile: profile,
+      macroLookup: macroLookup
+    )
   }
 
   func handleAction(inputId: String, state: String) {
@@ -1471,13 +1652,13 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
       return
     }
     let profile = resolveProfile(config: profilesConfig, bundleId: bundleId)
-
-    let dpadMode = profile?.dpadMode ?? .fourWay
-    if handleDpad(inputId: inputId, state: state, mode: dpadMode, profile: profile, macroLookup: macroLookup) {
-      return
-    }
-
-    executeAction(inputId: inputId, state: state, profile: profile, macroLookup: macroLookup)
+    dispatcher.handleAction(
+      inputId: inputId,
+      state: state,
+      layer: effectiveLayer(),
+      profile: profile,
+      macroLookup: macroLookup
+    )
   }
 
   func modifiersFromFlags(_ flags: CGEventFlags) -> [HIDModifier] {
@@ -1852,13 +2033,23 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     return
   }
 
+  let stopDaemon: () -> Void = {
+    performOnDaemonRunLoop {
+      dispatcher.releaseAll()
+      eventTap?.stop()
+      CFRunLoopStop(daemonRunLoop)
+    }
+  }
+
   let signalSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
   signal(SIGINT, SIG_IGN)
-  signalSource.setEventHandler {
-    eventTap?.stop()
-    CFRunLoopStop(CFRunLoopGetCurrent())
-  }
+  signalSource.setEventHandler(handler: stopDaemon)
   signalSource.resume()
+
+  let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+  signal(SIGTERM, SIG_IGN)
+  termSource.setEventHandler(handler: stopDaemon)
+  termSource.resume()
 
   let reloadSource = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
   signal(SIGUSR1, SIG_IGN)
