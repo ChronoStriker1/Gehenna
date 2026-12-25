@@ -3374,7 +3374,7 @@ private func repoRoot() -> URL {
     }
   }
 
-  let fileRoot = URL(fileURLWithPath: #file)
+  let fileRoot = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
     .deletingLastPathComponent()
     .deletingLastPathComponent()
