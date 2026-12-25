@@ -15,7 +15,7 @@ Gehenna is a native macOS app and input daemon for the Razer Tartarus Pro. It pr
 - macOS 13 or later.
 - Razer Tartarus Pro with USB vendor/product ID `1532:0244`.
 - Xcode 16 or another Swift 6 toolchain to build from source.
-- Input Monitoring permission to read device input and Accessibility permission to emit remapped input and suppress original keystrokes.
+- Input Monitoring permission to read device input and Accessibility permission to emit remapped input.
 
 ## Build and run
 
@@ -42,7 +42,9 @@ For an existing packaged build, install `Gehenna.app` in `/Applications` and ver
 
 The HID layer reads Tartarus events through IOKit. The daemon resolves the active profile and layer, runs the corresponding binding or macro, and emits macOS input events. The GUI exchanges status, active-app information, and control commands with the daemon over local Unix sockets.
 
-The daemon normally runs as your user. Optional seize mode requests exclusive device access; availability depends on permissions and whether another process owns the device.
+While it remaps, the daemon blocks the keypad's own keystrokes with a macOS key mapping that applies to that device only, so other keyboards are not affected. It restores the previous mapping when it stops. If it is killed and the keypad stays silent, start it again or reconnect the keypad.
+
+The daemon normally runs as your user. Optional seize mode requests exclusive device access; availability depends on permissions and whether another process owns the device. Without exclusive access the wheel keeps its own scrolling: a plain scroll binding uses it as is, and any other wheel binding runs in addition to it.
 
 ## Configuration
 

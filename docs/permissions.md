@@ -5,10 +5,10 @@
 - Input Monitoring
 
 ## Output Injection
-When output injection is enabled (`GehennaDaemon --enable-output`), Accessibility permission is required.
+When output injection is enabled (`GehennaDaemon --enable-output`), Accessibility permission is required. Without it the daemon remaps nothing and leaves the keypad's own keys working.
 
-## Event Tap
-To suppress the original hardware keystrokes while remapping, the daemon installs a key event tap. This also requires Accessibility permission.
+## Original Keystrokes
+While remapping, the daemon sets a `UserKeyMapping` on the Tartarus keyboard services so that only its injected keys arrive. No extra permission is needed. The mapping disappears when the device is unplugged and is set again when it returns. Use `--allow-native` to keep the original keystrokes.
 
 ## HID Seize
 When running with `--seize`, macOS may block opening the device without elevated privileges. If you see

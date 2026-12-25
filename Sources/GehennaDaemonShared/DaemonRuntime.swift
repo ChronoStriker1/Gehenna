@@ -10,11 +10,8 @@ struct DaemonConfig {
   let macrosPath: String?
   let enableOutput: Bool
   let seize: Bool
-  let suppressMapped: Bool
+  let blockNativeKeys: Bool
   let injectOnRelease: Bool
-  let logKeyboardType: Bool
-  let suppressKeyboardType: Int?
-  let logTapAll: Bool
   let logInputEvents: Bool
   let seizeFallback: Bool
   let enableLighting: Bool
@@ -156,11 +153,8 @@ func parseArgs(arguments: [String]) -> DaemonConfig {
   var macrosPath: String?
   var enableOutput = false
   var seize = false
-  var suppressMapped = false
+  var blockNativeKeys = false
   var injectOnRelease = true
-  var logKeyboardType = false
-  var suppressKeyboardType: Int?
-  var logTapAll = false
   var logInputEvents = false
   var seizeFallback = false
   var enableLighting = true
@@ -191,24 +185,15 @@ func parseArgs(arguments: [String]) -> DaemonConfig {
       }
     case "--enable-output":
       enableOutput = true
-      suppressMapped = true
+      blockNativeKeys = true
     case "--seize":
       seize = true
     case "--seize-fallback":
       seizeFallback = true
     case "--allow-native":
-      suppressMapped = false
+      blockNativeKeys = false
     case "--inject-release":
       injectOnRelease = true
-    case "--log-keyboard-type":
-      logKeyboardType = true
-    case "--suppress-keyboard-type":
-      index += 1
-      if index < args.count {
-        suppressKeyboardType = Int(args[index])
-      }
-    case "--log-tap":
-      logTapAll = true
     case "--log-input":
       logInputEvents = true
     case "--no-lighting":
@@ -255,11 +240,8 @@ func parseArgs(arguments: [String]) -> DaemonConfig {
     macrosPath: macrosPath,
     enableOutput: enableOutput,
     seize: seize,
-    suppressMapped: suppressMapped,
+    blockNativeKeys: blockNativeKeys,
     injectOnRelease: injectOnRelease,
-    logKeyboardType: logKeyboardType,
-    suppressKeyboardType: suppressKeyboardType,
-    logTapAll: logTapAll,
     logInputEvents: logInputEvents,
     seizeFallback: seizeFallback,
     enableLighting: enableLighting,
@@ -1197,134 +1179,6 @@ final class EventInjector: EventInjecting, @unchecked Sendable {
   }
 }
 
-final class EventSuppressor {
-  private let window: TimeInterval
-  private var recent: [InputKey: CFAbsoluteTime] = [:]
-  private var recentKeyCodes: [CGKeyCode: CFAbsoluteTime] = [:]
-  private let queue = DispatchQueue(label: "gehenna.suppressor")
-
-  init(window: TimeInterval) {
-    self.window = window
-  }
-
-  func record(_ key: InputKey) {
-    let now = CFAbsoluteTimeGetCurrent()
-    queue.sync {
-      recent[key] = now
-    }
-  }
-
-  func recordKeyCode(_ keyCode: CGKeyCode) {
-    let now = CFAbsoluteTimeGetCurrent()
-    queue.sync {
-      recentKeyCodes[keyCode] = now
-    }
-  }
-
-  func shouldSuppress(_ key: InputKey) -> Bool {
-    let now = CFAbsoluteTimeGetCurrent()
-    return queue.sync {
-      guard let last = recent[key] else {
-        return false
-      }
-      return (now - last) <= window
-    }
-  }
-
-  func shouldSuppressKeyCode(_ keyCode: CGKeyCode) -> Bool {
-    let now = CFAbsoluteTimeGetCurrent()
-    return queue.sync {
-      guard let last = recentKeyCodes[keyCode] else {
-        return false
-      }
-      return (now - last) <= window
-    }
-  }
-}
-
-final class SuppressedKeySet {
-  private var active: Set<CGKeyCode> = []
-  private let queue = DispatchQueue(label: "gehenna.suppressset")
-
-  func add(_ keyCode: CGKeyCode) {
-    _ = queue.sync {
-      active.insert(keyCode)
-    }
-  }
-
-  func remove(_ keyCode: CGKeyCode) {
-    _ = queue.sync {
-      active.remove(keyCode)
-    }
-  }
-
-  func contains(_ keyCode: CGKeyCode) -> Bool {
-    queue.sync {
-      active.contains(keyCode)
-    }
-  }
-
-  func clear() {
-    queue.sync {
-      active.removeAll()
-    }
-  }
-}
-
-final class KeyEventTap {
-  private var tap: CFMachPort?
-  private var source: CFRunLoopSource?
-  private var runLoop: CFRunLoop?
-  private let handler: (CGEventType, CGEvent) -> Unmanaged<CGEvent>?
-
-  init(handler: @escaping (CGEventType, CGEvent) -> Unmanaged<CGEvent>?) {
-    self.handler = handler
-  }
-
-  func start() {
-    let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
-    guard let tap = CGEvent.tapCreate(
-      tap: .cgSessionEventTap,
-      place: .headInsertEventTap,
-      options: .defaultTap,
-      eventsOfInterest: CGEventMask(mask),
-      callback: { proxy, type, event, userInfo in
-        guard let userInfo else {
-          return Unmanaged.passUnretained(event)
-        }
-        let tap = Unmanaged<KeyEventTap>.fromOpaque(userInfo).takeUnretainedValue()
-        return tap.handler(type, event) ?? Unmanaged.passUnretained(event)
-      },
-      userInfo: Unmanaged.passUnretained(self).toOpaque()
-    ) else {
-      print("Failed to create key event tap. Ensure Accessibility permission is granted.")
-      return
-    }
-
-    self.tap = tap
-    self.source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-    if let source {
-      let currentRunLoop: CFRunLoop = CFRunLoopGetCurrent()
-      self.runLoop = currentRunLoop
-      CFRunLoopAddSource(currentRunLoop, source, .commonModes)
-    }
-    CGEvent.tapEnable(tap: tap, enable: true)
-  }
-
-  func stop() {
-    if let source {
-      let targetRunLoop: CFRunLoop = runLoop ?? CFRunLoopGetCurrent()
-      CFRunLoopRemoveSource(targetRunLoop, source, .commonModes)
-    }
-    if let tap {
-      CGEvent.tapEnable(tap: tap, enable: false)
-    }
-    source = nil
-    tap = nil
-    runLoop = nil
-  }
-}
-
 final class MacroRunner: @unchecked Sendable {
   private struct HeldKey: Hashable {
     let usage: Int
@@ -1627,7 +1481,8 @@ final class ActionDispatcher {
     value: Int,
     layer: Int,
     profile: LayeredProfile?,
-    macroLookup: [UUID: Macro]
+    macroLookup: [UUID: Macro],
+    scrollsNatively: Bool = false
   ) {
     guard let profile else {
       return
@@ -1660,6 +1515,9 @@ final class ActionDispatcher {
         macroRunner.run(macro)
       case .scroll:
         let multiplier = dirAction.scrollMultiplier ?? 1
+        if scrollsNatively && multiplier == 1 {
+          return
+        }
         injector.sendScroll(delta: value * multiplier, modifiers: active.isEmpty ? nil : active)
       }
       return
@@ -1680,6 +1538,9 @@ final class ActionDispatcher {
       macroRunner.run(macro)
     case .scroll:
       let multiplier = action.scrollMultiplier ?? 1
+      if scrollsNatively && multiplier == 1 {
+        return
+      }
       injector.sendScroll(delta: value * multiplier, modifiers: active.isEmpty ? nil : active)
     }
   }
@@ -1692,7 +1553,8 @@ final class ActionDispatcher {
     layer: Int,
     profile: LayeredProfile?,
     macroLookup: [UUID: Macro],
-    enableOutput: Bool = true
+    enableOutput: Bool = true,
+    scrollsNatively: Bool = false
   ) -> String? {
     switch kind {
     case .button:
@@ -1735,7 +1597,8 @@ final class ActionDispatcher {
           value: value,
           layer: layer,
           profile: profile,
-          macroLookup: macroLookup
+          macroLookup: macroLookup,
+          scrollsNatively: scrollsNatively
         )
       }
       return "axis"
@@ -1910,14 +1773,6 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   }
 
   let lookup = buildLookup(mapping: mapping)
-  let mappedUsages: Set<Int> = Set(
-    mapping.inputs.values.compactMap { input in
-      if input.kind == .button, input.hid.usagePage == 7, input.hid.interface != 1 {
-        return input.hid.usage
-      }
-      return nil
-    }
-  )
   let match = HIDMatch(vendorId: mapping.device.vendorId, productId: mapping.device.productId)
   let deviceMonitor = HIDDeviceMonitor(match: match)
 
@@ -1942,12 +1797,21 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   )
   let macroLookup = macros.lookupById()
   let runtime = RuntimeState(profilesConfig: profiles, macroLookup: macroLookup)
-  let enableOutput = config.enableOutput && profiles != nil
-  let suppressor = EventSuppressor(window: 0.15)
-  let suppressedKeys = SuppressedKeySet()
-  var eventTap: KeyEventTap?
+  let canPostEvents = CGPreflightPostEventAccess()
+  let enableOutput = config.enableOutput && profiles != nil && canPostEvents
+  let blocksNativeKeys = enableOutput && config.blockNativeKeys
+  let keyBlocker = NativeKeyBlocker(vendorId: mapping.device.vendorId, productId: mapping.device.productId)
+  defer {
+    keyBlocker.stop()
+  }
+  if !blocksNativeKeys {
+    keyBlocker.unblock()
+  }
+  var nativeKeysBlocked = false
+  var keyBlockTimers: [CFRunLoopTimer] = []
+  var keysSeized = false
+  var wheelSeized = false
   let daemonRunLoop = CFRunLoopGetCurrent()
-  var tartarusKeyboardType: Int? = config.suppressKeyboardType
   let openOptions = config.seize
     ? IOOptionBits(kIOHIDOptionsTypeSeizeDevice)
     : IOOptionBits(kIOHIDOptionsTypeNone)
@@ -1963,6 +1827,9 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
 
   if config.enableOutput && profiles == nil {
     print("Output enabled but no profiles loaded. Output will remain disabled.")
+  }
+  if config.enableOutput && !canPostEvents {
+    print("Accessibility permission is missing, so nothing will be remapped. Grant it, then restart the daemon.")
   }
 
   func performOnDaemonRunLoop(_ work: @escaping () -> Void) {
@@ -2004,6 +1871,42 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     listeners.append(statusServer)
   }
 
+  func remapsKeys() -> Bool {
+    enableOutput && (!blocksNativeKeys || keysSeized || nativeKeysBlocked)
+  }
+
+  func updateNativeKeyBlock(isLastAttempt: Bool) {
+    let wasBlocked = nativeKeysBlocked
+    nativeKeysBlocked = keyBlocker.block()
+    if nativeKeysBlocked && !wasBlocked {
+      print("The keypad's own keystrokes are blocked.")
+    }
+    if wasBlocked && !nativeKeysBlocked {
+      dispatcher.releaseAll()
+    }
+    if isLastAttempt && !remapsKeys() {
+      print("Could not block the keypad's own keystrokes, so its keys are not remapped. Reconnect it or restart the daemon.")
+      publishStatus(lastEvent: "keys not remapped: could not block the keypad's own keystrokes")
+    }
+  }
+
+  func startNativeKeyBlock() {
+    guard blocksNativeKeys else {
+      return
+    }
+    keyBlockTimers.forEach(CFRunLoopTimerInvalidate)
+    updateNativeKeyBlock(isLastAttempt: false)
+    let retryDelays = [0.1, 0.25, 0.5, 1, 2, 4]
+    keyBlockTimers = retryDelays.map { delay in
+      CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + delay, 0, 0, 0) { _ in
+        updateNativeKeyBlock(isLastAttempt: delay == retryDelays.last)
+      }
+    }
+    for timer in keyBlockTimers {
+      CFRunLoopAddTimer(daemonRunLoop, timer, .commonModes)
+    }
+  }
+
   func emit(_ event: InputEvent) {
     if config.logInputEvents {
       if let value = event.value {
@@ -2012,7 +1915,10 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
         print("[\(event.state)] \(event.inputId) layer=\(event.layer) mod=\(event.layerModifier)")
       }
     }
-    let suffix = event.value != nil ? " value=\(event.value ?? 0)" : ""
+    var suffix = event.value != nil ? " value=\(event.value ?? 0)" : ""
+    if blocksNativeKeys && !remapsKeys() {
+      suffix += " (keys not remapped)"
+    }
     publishStatus(lastEvent: "\(event.inputId) \(event.state)\(suffix)")
   }
 
@@ -2211,7 +2117,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   func handleAction(inputId: String, state: String) {
     let (profilesConfig, macroLookup) = runtime.snapshot()
     let bundleId = activeAppState.get()
-    guard enableOutput else {
+    guard remapsKeys() else {
       return
     }
     let profile = resolveProfile(config: profilesConfig, bundleId: bundleId)
@@ -2224,108 +2130,16 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     )
   }
 
-  func modifiersFromFlags(_ flags: CGEventFlags) -> [HIDModifier] {
-    var modifiers: [HIDModifier] = []
-    if flags.contains(.maskControl) { modifiers.append(.leftControl) }
-    if flags.contains(.maskShift) { modifiers.append(.leftShift) }
-    if flags.contains(.maskAlternate) { modifiers.append(.leftAlt) }
-    if flags.contains(.maskCommand) { modifiers.append(.leftGUI) }
-    return normalizedModifiers(modifiers)
-  }
-
-  func keyCodeToUsage(_ keyCode: CGKeyCode) -> Int? {
-    HIDKeyMap.usage(forKeyCode: Int(keyCode))
-  }
-
-  if enableOutput {
-    eventTap = KeyEventTap { type, event in
-      guard type == .keyDown || type == .keyUp else {
-        return Unmanaged.passUnretained(event)
-      }
-
-      let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
-      let keyboardType = Int(event.getIntegerValueField(.keyboardEventKeyboardType))
-      if config.logTapAll {
-        let flags = event.flags
-        let kind = type == .keyDown ? "down" : "up"
-        let sourceTag = event.getIntegerValueField(.eventSourceUserData)
-        let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat)
-        print("[tap] \(kind) keyCode=\(keyCode) keyboardType=\(keyboardType) flags=\(flags.rawValue) source=\(sourceTag) repeat=\(isRepeat)")
-      }
-
-      if event.getIntegerValueField(.eventSourceUserData) == EventInjector.sourceTag {
-        return Unmanaged.passUnretained(event)
-      }
-
-      guard let usage = keyCodeToUsage(keyCode) else {
-        return Unmanaged.passUnretained(event)
-      }
-
-      if config.logKeyboardType {
-        let flags = event.flags
-        let kind = type == .keyDown ? "down" : "up"
-        print("[tap] \(kind) keyCode=\(keyCode) keyboardType=\(keyboardType) flags=\(flags.rawValue)")
-      }
-
-      if let suppressType = tartarusKeyboardType, keyboardType == suppressType {
-        return nil
-      }
-
-      if tartarusKeyboardType == nil, mappedUsages.contains(usage) {
-        tartarusKeyboardType = keyboardType
-        if config.logKeyboardType || config.logTapAll {
-          print("[tap] learned keyboardType=\(keyboardType) for mapped usage \(usage)")
-        }
-        return nil
-      }
-
-      if config.suppressMapped, suppressedKeys.contains(keyCode) {
-        return nil
-      }
-
-      if config.suppressMapped, suppressor.shouldSuppressKeyCode(keyCode) {
-        return nil
-      }
-
-      let flags = event.flags
-      let modifiers = modifiersFromFlags(flags)
-      let candidates = [
-        InputKey(interface: 2, usagePage: 7, usage: usage, modifiers: modifiers),
-        InputKey(interface: 0, usagePage: 7, usage: usage, modifiers: modifiers)
-      ]
-
-      if config.suppressMapped {
-        for key in candidates {
-          if lookup[key] != nil {
-            return nil
-          }
-          if suppressor.shouldSuppress(key) {
-            return nil
-          }
-          let unmodified = InputKey(
-            interface: key.interface,
-            usagePage: key.usagePage,
-            usage: key.usage,
-            modifiers: []
-          )
-          if suppressor.shouldSuppress(unmodified) {
-            return nil
-          }
-        }
-      }
-
-      return Unmanaged.passUnretained(event)
-    }
-    eventTap?.start()
-  }
-
-  func startWithFallback(_ start: (IOOptionBits) throws -> Void) throws {
+  @discardableResult
+  func startWithFallback(_ start: (IOOptionBits) throws -> Void) throws -> Bool {
     do {
       try start(openOptions)
+      return config.seize
     } catch {
       if config.seize && config.seizeFallback {
         seizeFallbackInterfaceCount += 1
         try start(IOOptionBits(kIOHIDOptionsTypeNone))
+        return false
       } else {
         throw error
       }
@@ -2354,7 +2168,6 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     activeLightingListenerIndex = 0
     previousKeys.removeAll()
     previousModifiers.removeAll()
-    suppressedKeys.clear()
     layerHoldTimer?.cancel()
     layerHoldTimer = nil
     layerState.resetHold()
@@ -2396,6 +2209,8 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   func attachListeners(for devices: [HIDDevice]) throws -> Int {
     let deviceByInterface = classifyInterfaces(devices: devices)
     var startedInputListenerCount = 0
+    keysSeized = config.seize
+    wheelSeized = config.seize
 
     for interfaceIndex in usedInterfaces.sorted() where deviceByInterface[interfaceIndex] == nil {
       print("Mapping references interface \(interfaceIndex), but no matching HID interface was classified.")
@@ -2411,7 +2226,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
 
       if hasAxis {
         let listener = HIDValueListener(device: device)
-        try startWithFallback { options in
+        let seized = try startWithFallback { options in
           try listener.start(handler: { event in
             let key = InputKey(
               interface: interfaceIndex,
@@ -2436,7 +2251,8 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
               layer: layer,
               profile: profile,
               macroLookup: macroLookup,
-              enableOutput: enableOutput
+              enableOutput: enableOutput,
+              scrollsNatively: !wheelSeized
             ) {
               layerState.recordInput(state: state)
               emit(InputEvent(
@@ -2449,13 +2265,14 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
             }
           }, openOptions: options)
         }
+        wheelSeized = wheelSeized && seized
         valueListeners.append(listener)
         startedInputListenerCount += 1
       }
 
       if hasKeys {
         let listener = HIDInputListener(device: device)
-        try startWithFallback { options in
+        let seized = try startWithFallback { options in
           try listener.start(handler: { report in
             guard let decoded = HIDKeyboardReportDecoder.decode(report: report.bytes) else {
               return
@@ -2530,27 +2347,8 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
               layerState.recordInput(state: "pressed")
             }
 
-            func recordSuppression(_ key: InputKey) {
-              suppressor.record(key)
-              if !key.modifiers.isEmpty {
-                let unmodified = InputKey(
-                  interface: key.interface,
-                  usagePage: key.usagePage,
-                  usage: key.usage,
-                  modifiers: []
-                )
-                suppressor.record(unmodified)
-              }
-              if let keyCode = HIDKeyMap.keyCode(forUsage: key.usage) {
-                suppressor.recordKeyCode(CGKeyCode(keyCode))
-              }
-            }
-
             for key in pressed {
               if let inputId = lookup[key] {
-                if let keyCode = HIDKeyMap.keyCode(forUsage: key.usage), config.suppressMapped {
-                  suppressedKeys.add(CGKeyCode(keyCode))
-                }
                 let event = InputEvent(
                   inputId: inputId,
                   state: "pressed",
@@ -2559,18 +2357,12 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
                   layerModifier: layerState.isHolding
                 )
                 emit(event)
-                if enableOutput {
-                  recordSuppression(key)
-                }
                 handleAction(inputId: inputId, state: "pressed")
               }
             }
 
             for key in released {
               if let inputId = lookup[key] {
-                if let keyCode = HIDKeyMap.keyCode(forUsage: key.usage), config.suppressMapped {
-                  suppressedKeys.remove(CGKeyCode(keyCode))
-                }
                 let event = InputEvent(
                   inputId: inputId,
                   state: "released",
@@ -2579,14 +2371,12 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
                   layerModifier: layerState.isHolding
                 )
                 emit(event)
-                if enableOutput {
-                  recordSuppression(key)
-                }
                 handleAction(inputId: inputId, state: "released")
               }
             }
           }, openOptions: options)
         }
+        keysSeized = keysSeized && seized
         let featureIds = device.reportIDs(for: .feature)
         if !featureIds.isEmpty {
           lightingListeners.append(listener)
@@ -2650,6 +2440,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
       } catch {
         print("[hid] failed to reopen listeners on device connect: \(error.localizedDescription)")
       }
+      startNativeKeyBlock()
       if event.becameConnected {
         print("[hid] device connected")
       }
@@ -2672,6 +2463,8 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
         }
       }
       if event.becameDisconnected {
+        keyBlockTimers.forEach(CFRunLoopTimerInvalidate)
+        nativeKeysBlocked = false
         print("[hid] device disconnected")
       }
       publishStatus(lastEvent: event.becameDisconnected ? "device disconnected" : "interface disconnected")
@@ -2702,13 +2495,13 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
 
   let stopDaemon: () -> Void = {
     DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+      keyBlocker.stop()
       exit(0)
     }
     performOnDaemonRunLoop {
       dispatcher.releaseAll()
       stopDeviceListeners()
       deviceMonitor.stop()
-      eventTap?.stop()
       CFRunLoopStop(daemonRunLoop)
     }
   }
@@ -2752,8 +2545,12 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   if seizeFallbackInterfaceCount > 0 {
     print("Seize failed for \(seizeFallbackInterfaceCount) interface(s); continuing without seize.")
   }
+  if enableOutput && !wheelSeized {
+    print("The wheel keeps its own scrolling because it could not be seized; other wheel bindings run in addition to it.")
+  }
   print("GehennaDaemon running. Ctrl+C to stop.")
-  publishStatus(lastEvent: "daemon started")
+  publishStatus(lastEvent: config.enableOutput && !canPostEvents ? "Accessibility permission missing" : "daemon started")
+  startNativeKeyBlock()
   CFRunLoopRun()
 }
 

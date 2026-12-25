@@ -169,6 +169,47 @@ final class WheelInputTests: XCTestCase {
     XCTAssertEqual(injector.scrollEvents, [6])
   }
 
+  func testPlainScrollIsLeftToTheWheelWhenItScrollsNatively() {
+    let injector = RecordingEventInjector()
+    let dispatcher = ActionDispatcher(injector: injector, macroRunner: MacroRunner(injector: injector))
+    let profile = LayeredProfile(
+      id: UUID(),
+      name: "Default",
+      layers: [
+        "1": ["wheel.scroll": Action(type: .scroll, scrollMultiplier: 1)],
+        "2": ["wheel.scroll": Action(type: .scroll, scrollMultiplier: 3)],
+        "3": ["wheel.up": Action(type: .key, keyCode: 82, modifiers: [])]
+      ]
+    )
+
+    func turnWheel(layer: Int, scrollsNatively: Bool) {
+      XCTAssertEqual(
+        dispatcher.handleValueInput(
+          inputId: "wheel.scroll",
+          kind: .axis,
+          value: 1,
+          layer: layer,
+          profile: profile,
+          macroLookup: [:],
+          scrollsNatively: scrollsNatively
+        ),
+        "axis"
+      )
+    }
+
+    turnWheel(layer: 1, scrollsNatively: true)
+    XCTAssertEqual(injector.scrollEvents, [])
+
+    turnWheel(layer: 1, scrollsNatively: false)
+    XCTAssertEqual(injector.scrollEvents, [1])
+
+    turnWheel(layer: 2, scrollsNatively: true)
+    XCTAssertEqual(injector.scrollEvents, [1, 3])
+
+    turnWheel(layer: 3, scrollsNatively: true)
+    XCTAssertEqual(injector.keyEvents.map(\.usage), [82, 82])
+  }
+
   func testWheelUseDuringLayerHoldMarksHoldUsedAndPreventsLayerToggle() {
     let injector = RecordingEventInjector()
     let runner = MacroRunner(injector: injector)
