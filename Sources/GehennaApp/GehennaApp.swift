@@ -513,7 +513,7 @@ final class DaemonController: ObservableObject {
   }
 
   private func statusSocketPath() -> String {
-    "/var/tmp/gehenna-status-\(getuid()).sock"
+    GehennaDaemonShared.statusSocketPath()
   }
 
   private func startStatusSocket() {
@@ -640,7 +640,7 @@ final class DaemonController: ObservableObject {
   }
 
   private func activeAppSocketPath() -> String {
-    "/var/tmp/gehenna-active-app-\(getuid()).sock"
+    GehennaDaemonShared.activeAppSocketPath()
   }
 
   private func sendActiveBundleId(_ bundleId: String) {
@@ -796,7 +796,7 @@ final class DaemonController: ObservableObject {
   }
 
   private func controlSocketPath() -> String {
-    "/var/tmp/gehenna-control-\(getuid()).sock"
+    GehennaDaemonShared.controlSocketPath()
   }
 
   private func sendLightingControl(request: DaemonControlRequest, successPrefix: String) {

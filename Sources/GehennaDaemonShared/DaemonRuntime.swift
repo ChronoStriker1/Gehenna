@@ -562,12 +562,15 @@ final class SingleInstanceLock: @unchecked Sendable {
   }
 }
 
-func statusSocketPath() -> String {
-  if let pw = sudoInvokingUser() {
-    let uid = pw.pointee.pw_uid
-    return "/var/tmp/gehenna-status-\(uid).sock"
+public func statusSocketPath(
+  uid: uid_t = getuid(),
+  sudoUser: String? = ProcessInfo.processInfo.environment["SUDO_USER"]
+) -> String {
+  if let pw = sudoInvokingUser(uid: uid, sudoUser: sudoUser) {
+    let resolvedUid = pw.pointee.pw_uid
+    return "/var/tmp/gehenna-status-\(resolvedUid).sock"
   }
-  return "/var/tmp/gehenna-status-\(getuid()).sock"
+  return "/var/tmp/gehenna-status-\(uid).sock"
 }
 
 func startStatusServer(publisher: StatusPublisher) -> DispatchSourceRead? {
@@ -703,12 +706,15 @@ public struct DaemonControlResponse: Codable {
   }
 }
 
-func activeAppSocketPath() -> String {
-  if let pw = sudoInvokingUser() {
-    let uid = pw.pointee.pw_uid
-    return "/var/tmp/gehenna-active-app-\(uid).sock"
+public func activeAppSocketPath(
+  uid: uid_t = getuid(),
+  sudoUser: String? = ProcessInfo.processInfo.environment["SUDO_USER"]
+) -> String {
+  if let pw = sudoInvokingUser(uid: uid, sudoUser: sudoUser) {
+    let resolvedUid = pw.pointee.pw_uid
+    return "/var/tmp/gehenna-active-app-\(resolvedUid).sock"
   }
-  return "/var/tmp/gehenna-active-app-\(getuid()).sock"
+  return "/var/tmp/gehenna-active-app-\(uid).sock"
 }
 
 func startActiveAppServer(
@@ -785,12 +791,15 @@ func startActiveAppServer(
   return source
 }
 
-func controlSocketPath() -> String {
-  if let pw = sudoInvokingUser() {
-    let uid = pw.pointee.pw_uid
-    return "/var/tmp/gehenna-control-\(uid).sock"
+public func controlSocketPath(
+  uid: uid_t = getuid(),
+  sudoUser: String? = ProcessInfo.processInfo.environment["SUDO_USER"]
+) -> String {
+  if let pw = sudoInvokingUser(uid: uid, sudoUser: sudoUser) {
+    let resolvedUid = pw.pointee.pw_uid
+    return "/var/tmp/gehenna-control-\(resolvedUid).sock"
   }
-  return "/var/tmp/gehenna-control-\(getuid()).sock"
+  return "/var/tmp/gehenna-control-\(uid).sock"
 }
 
 func startControlServer(

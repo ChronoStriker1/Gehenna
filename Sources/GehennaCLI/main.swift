@@ -174,7 +174,7 @@ func parseHexBytes(_ value: String) -> [UInt8]? {
 }
 
 func daemonControlSocketPath() -> String {
-  "/var/tmp/gehenna-control-\(getuid()).sock"
+  controlSocketPath()
 }
 
 func sendLightingControlToDaemon(_ options: LightingOptions) -> DaemonControlResponse? {

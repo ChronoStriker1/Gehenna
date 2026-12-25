@@ -16,4 +16,10 @@ final class SudoUserTests: XCTestCase {
     XCTAssertNil(sudoInvokingUser(uid: 0, sudoUser: nil))
     XCTAssertNil(sudoInvokingUser(uid: 0, sudoUser: "no-such-user"))
   }
+
+  func testControlSocketPathUsesSudoInvokingUserWhenRoot() {
+    XCTAssertEqual(controlSocketPath(uid: 0, sudoUser: "daemon"), "/var/tmp/gehenna-control-1.sock")
+    XCTAssertEqual(controlSocketPath(uid: 501, sudoUser: "daemon"), "/var/tmp/gehenna-control-501.sock")
+    XCTAssertEqual(controlSocketPath(uid: 0, sudoUser: nil), "/var/tmp/gehenna-control-0.sock")
+  }
 }
