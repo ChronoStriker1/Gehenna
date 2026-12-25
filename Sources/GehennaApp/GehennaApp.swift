@@ -3243,6 +3243,7 @@ struct MacrosView: View {
       try writeMacros(library, to: url)
       self.macros = normalized.macros
       self.groups = normalized.groups
+      DaemonController.shared.reloadConfigs()
       status = successMessage
     } catch {
       status = "Failed to write macros: \(error.localizedDescription)"
