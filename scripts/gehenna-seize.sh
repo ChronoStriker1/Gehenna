@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 
+if [ "${1:-}" = "--sudo-probe" ]; then
+  exit 0
+fi
+
 ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 PARENT_ROOT="$(CDPATH= cd -- "$ROOT_DIR/.." && pwd)"
 if [ -n "${SUDO_USER:-}" ]; then
@@ -71,8 +75,8 @@ fi
 
 if [ "$(/usr/bin/id -u)" -ne 0 ]; then
   if [ "${GEHENNA_SKIP_SUDO:-0}" != "1" ]; then
-    if /usr/bin/sudo -n "$0" "$@" 2>/dev/null; then
-      exit 0
+    if /usr/bin/sudo -n "$0" --sudo-probe >/dev/null 2>&1; then
+      exec /usr/bin/sudo -n "$0" "$@"
     fi
     if [ "${GEHENNA_REQUIRE_SUDO:-0}" = "1" ]; then
       echo "sudo required: run 'sudo $0' once or add a sudoers rule."
