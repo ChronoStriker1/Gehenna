@@ -1797,6 +1797,13 @@ func buildLookup(mapping: DeviceMapping) -> [InputKey: String] {
   return lookup
 }
 
+func unmappedValueLogLine(interface: Int, event: HIDValueEvent) -> String? {
+  guard event.elementType == "Input_Button" else {
+    return nil
+  }
+  return "[unmapped] interface=\(interface) page=\(event.usagePage) usage=\(event.usage) value=\(event.intValue)"
+}
+
 func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: MacroLibrary, config: DaemonConfig) throws {
   guard let instanceLock = SingleInstanceLock.acquire(waitingUpTo: 2) else {
     throw DaemonError.alreadyRunning
@@ -2309,6 +2316,9 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
             )
 
             guard let inputId = lookup[key] else {
+              if config.logInputEvents, let line = unmappedValueLogLine(interface: interfaceIndex, event: event) {
+                print(line)
+              }
               return
             }
 
@@ -2434,6 +2444,9 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
                 )
                 emit(event)
                 handleAction(inputId: inputId, state: "pressed")
+              } else if config.logInputEvents, key.usage != 0 {
+                let reportHex = report.bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
+                print("[unmapped] interface=\(key.interface) page=\(key.usagePage) usage=\(key.usage) report=\(reportHex)")
               }
             }
 
