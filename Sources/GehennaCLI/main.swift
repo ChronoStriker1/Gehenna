@@ -852,11 +852,6 @@ func runList(_ options: ListOptions) -> Int32 {
     }
     return 0
   } catch {
-    if error.localizedDescription.localizedCaseInsensitiveContains("exclusive access") {
-      print("Error: \(error.localizedDescription)")
-      print("Hint: lighting-probe needs direct HID access. Stop the daemon first, then run probe.")
-      return 2
-    }
     print("Error: \(error.localizedDescription)")
     return 2
   }
@@ -1124,6 +1119,11 @@ func runLightingProbe(_ options: LightingProbeOptions) -> Int32 {
     print("Next step: use report-set on promising FEATURE ids from the probe output.")
     return 0
   } catch {
+    if error.localizedDescription.localizedCaseInsensitiveContains("exclusive access") {
+      print("Error: \(error.localizedDescription)")
+      print("Hint: lighting-probe needs direct HID access. Stop the daemon first, then run probe.")
+      return 2
+    }
     print("Error: \(error.localizedDescription)")
     return 2
   }
