@@ -1132,6 +1132,7 @@ final class ActionDispatcher {
   private let injectOnRelease: Bool
   private var heldInputs = HeldInputs()
   private var lastDpadEffective: String?
+  private var pressedValueButtons: Set<String> = []
 
   init(
     injector: EventInjecting,
@@ -1256,10 +1257,14 @@ final class ActionDispatcher {
       return
     }
     let directionId: String?
-    if value > 0 {
-      directionId = "wheel.up"
-    } else if value < 0 {
-      directionId = "wheel.down"
+    if inputId == "wheel.scroll" {
+      if value > 0 {
+        directionId = "wheel.up"
+      } else if value < 0 {
+        directionId = "wheel.down"
+      } else {
+        directionId = nil
+      }
     } else {
       directionId = nil
     }
@@ -1302,9 +1307,68 @@ final class ActionDispatcher {
     }
   }
 
+  @discardableResult
+  func handleValueInput(
+    inputId: String,
+    kind: InputKind,
+    value: Int,
+    layer: Int,
+    profile: LayeredProfile?,
+    macroLookup: [UUID: Macro],
+    enableOutput: Bool = true
+  ) -> String? {
+    switch kind {
+    case .button:
+      if value != 0 {
+        guard pressedValueButtons.insert(inputId).inserted else {
+          return nil
+        }
+        if enableOutput {
+          handleAction(
+            inputId: inputId,
+            state: "pressed",
+            layer: layer,
+            profile: profile,
+            macroLookup: macroLookup
+          )
+        }
+        return "pressed"
+      } else {
+        guard pressedValueButtons.remove(inputId) != nil else {
+          return nil
+        }
+        if enableOutput {
+          handleAction(
+            inputId: inputId,
+            state: "released",
+            layer: layer,
+            profile: profile,
+            macroLookup: macroLookup
+          )
+        }
+        return "released"
+      }
+    case .axis:
+      guard value != 0 else {
+        return nil
+      }
+      if enableOutput {
+        handleAxisAction(
+          inputId: inputId,
+          value: value,
+          layer: layer,
+          profile: profile,
+          macroLookup: macroLookup
+        )
+      }
+      return "axis"
+    }
+  }
+
   func releaseAll() {
     let held = heldInputs.releaseAll()
     lastDpadEffective = nil
+    pressedValueButtons.removeAll()
     if injectOnRelease {
       for action in held where action.type == .key {
         guard let keyCode = action.keyCode else {
@@ -1915,17 +1979,27 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
               return
             }
 
-            if event.intValue != 0 {
+            let kind = mapping.inputs[inputId]?.kind ?? .axis
+            let (profilesConfig, macroLookup) = runtime.snapshot()
+            let bundleId = activeAppState.get()
+            let profile = resolveProfile(config: profilesConfig, bundleId: bundleId)
+            let layer = effectiveLayer()
+            if let state = dispatcher.handleValueInput(
+              inputId: inputId,
+              kind: kind,
+              value: event.intValue,
+              layer: layer,
+              profile: profile,
+              macroLookup: macroLookup,
+              enableOutput: enableOutput
+            ) {
               emit(InputEvent(
                 inputId: inputId,
-                state: "axis",
-                value: event.intValue,
-                layer: effectiveLayer(),
+                state: state,
+                value: kind == .axis ? event.intValue : nil,
+                layer: layer,
                 layerModifier: layerHoldActive
               ))
-              if enableOutput {
-                handleAxisAction(inputId: inputId, value: event.intValue)
-              }
             }
           }, openOptions: options)
         }
