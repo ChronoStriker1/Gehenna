@@ -401,6 +401,36 @@ final class StatusPublisher {
   }
 }
 
+public struct DaemonLiveState: Equatable, Sendable {
+  public var currentLayer: Int = 1
+  public var deviceConnected: Bool = false
+  public var lastEvent: String? = nil
+  public var profileName: String? = nil
+  public var showKeymapPopup: Bool = false
+  public var lastKeymapPopupToken: Int = 0
+
+  public init() {}
+
+  public mutating func apply(_ status: DaemonStatus) {
+    currentLayer = status.layer
+    deviceConnected = status.connected
+    lastEvent = status.lastEvent
+    profileName = status.profileName
+    showKeymapPopup = status.keymapPopupVisible
+    if let token = status.keymapPopupToken, token > lastKeymapPopupToken {
+      lastKeymapPopupToken = token
+    }
+  }
+
+  public mutating func reset() {
+    currentLayer = 1
+    deviceConnected = false
+    lastEvent = nil
+    profileName = nil
+    showKeymapPopup = false
+  }
+}
+
 public struct DaemonStatusPresenter: Equatable, Sendable {
   public private(set) var status: String = "Idle"
   public private(set) var isRunning: Bool = false

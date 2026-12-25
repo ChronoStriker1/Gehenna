@@ -51,11 +51,11 @@ final class DaemonController: ObservableObject {
   @Published var showKeymapPopup = false
 
   private var statusPresenter = DaemonStatusPresenter()
+  private var liveState = DaemonLiveState()
   private var lastExternalBundleId: String? = nil
   private var workspaceObserver: NSObjectProtocol? = nil
   private var statusReader: DispatchSourceRead? = nil
   private var daemonPID: pid_t = 0
-  private var lastKeymapPopupToken = 0
 
   @Published var startMinimized: Bool {
     didSet { UserDefaults.standard.set(startMinimized, forKey: AppSettingKey.startMinimized) }
@@ -588,20 +588,29 @@ final class DaemonController: ObservableObject {
 
   @MainActor
   private func applyStatus(_ decoded: DaemonStatus) {
-    if currentLayer != decoded.layer { currentLayer = decoded.layer }
-    if deviceConnected != decoded.connected { deviceConnected = decoded.connected }
-    if lastEvent != decoded.lastEvent { lastEvent = decoded.lastEvent }
-    if profileName != decoded.profileName { profileName = decoded.profileName }
-    if showKeymapPopup != decoded.keymapPopupVisible { showKeymapPopup = decoded.keymapPopupVisible }
-    if let token = decoded.keymapPopupToken, token > lastKeymapPopupToken {
-      lastKeymapPopupToken = token
-    }
+    liveState.apply(decoded)
+    syncPublishedLiveState()
   }
 
   @MainActor
   private func resetStatusSocket() {
     statusReader?.cancel()
     statusReader = nil
+    daemonPID = 0
+    liveState.reset()
+    syncPublishedLiveState()
+    let updatedStatus = statusPresenter.refresh(isRunning: false, pid: 0)
+    publish(\.isRunning, false)
+    publish(\.status, updatedStatus)
+  }
+
+  @MainActor
+  private func syncPublishedLiveState() {
+    publish(\.currentLayer, liveState.currentLayer)
+    publish(\.deviceConnected, liveState.deviceConnected)
+    publish(\.lastEvent, liveState.lastEvent)
+    publish(\.profileName, liveState.profileName)
+    publish(\.showKeymapPopup, liveState.showKeymapPopup)
   }
 
   func updateActiveBundleId() {

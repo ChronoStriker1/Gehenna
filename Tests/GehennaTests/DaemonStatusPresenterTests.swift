@@ -38,4 +38,35 @@ final class DaemonStatusPresenterTests: XCTestCase {
     XCTAssertEqual(presenter.refresh(isRunning: true, pid: 900), "Stop signal sent.")
     XCTAssertEqual(presenter.refresh(isRunning: false, pid: 0), "Stopped")
   }
+
+  func testLiveStateResetClearsConnectedEventProfileAndPopup() {
+    var liveState = DaemonLiveState()
+    liveState.apply(
+      DaemonStatus(
+        pid: 123,
+        deviceName: "Razer Tartarus Pro",
+        connected: true,
+        layer: 3,
+        layerModifier: true,
+        profileName: "Photoshop",
+        bundleId: "com.adobe.Photoshop",
+        lastEvent: "keymap popup",
+        keymapPopupToken: 4,
+        keymapPopupVisible: true,
+        updatedAt: "2026-12-25T00:00:00Z"
+      )
+    )
+    XCTAssertTrue(liveState.deviceConnected)
+    XCTAssertEqual(liveState.currentLayer, 3)
+    XCTAssertEqual(liveState.profileName, "Photoshop")
+    XCTAssertEqual(liveState.lastEvent, "keymap popup")
+    XCTAssertTrue(liveState.showKeymapPopup)
+
+    liveState.reset()
+    XCTAssertFalse(liveState.deviceConnected)
+    XCTAssertEqual(liveState.currentLayer, 1)
+    XCTAssertNil(liveState.profileName)
+    XCTAssertNil(liveState.lastEvent)
+    XCTAssertFalse(liveState.showKeymapPopup)
+  }
 }
