@@ -62,7 +62,7 @@ final class GehennaCoreTests: XCTestCase {
     let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("mapping-test.json")
     try json.data(using: .utf8)?.write(to: url)
 
-    let mapping = try MappingLoader().load(from: url)
+    let mapping = try JSONConfigLoader.load(DeviceMapping.self, from: url, kind: "Mapping")
     XCTAssertEqual(mapping.device.vendorId, 1)
     XCTAssertEqual(mapping.inputs["k1"]?.hid.modifiers?.first, .leftControl)
   }
@@ -90,7 +90,7 @@ final class GehennaCoreTests: XCTestCase {
     let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("profiles-test.json")
     try json.data(using: .utf8)?.write(to: url)
 
-    let config = try ProfilesLoader().load(from: url)
+    let config = try JSONConfigLoader.load(ProfilesConfig.self, from: url, kind: "Profiles")
     XCTAssertEqual(config.version, 1)
     XCTAssertEqual(config.profiles.first?.layers["1"]?["k1"]?.type, .key)
   }
@@ -198,21 +198,20 @@ final class GehennaCoreTests: XCTestCase {
       layers: ["1": ["k01": Action(type: .key, keyCode: 30, modifiers: [])]]
     )
     let config = ProfilesConfig(version: 1, activeProfileId: profile.id, profiles: [profile])
-    let loader = ProfilesLoader()
 
     let tempDir = FileManager.default.temporaryDirectory
       .appendingPathComponent("gehenna-profiles-save-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
     let validURL = tempDir.appendingPathComponent("profiles.json")
-    try loader.save(config, to: validURL)
-    let loaded = try loader.load(from: validURL)
+    try JSONConfigLoader.save(config, to: validURL)
+    let loaded = try JSONConfigLoader.load(ProfilesConfig.self, from: validURL, kind: "Profiles")
     XCTAssertEqual(loaded, config)
 
     let blockingFile = tempDir.appendingPathComponent("not-a-directory")
     try Data("x".utf8).write(to: blockingFile)
     let unwritableURL = blockingFile.appendingPathComponent("profiles.json")
-    XCTAssertThrowsError(try loader.save(config, to: unwritableURL))
+    XCTAssertThrowsError(try JSONConfigLoader.save(config, to: unwritableURL))
   }
 
   func testHIDKeyMapNamesF1ThroughF24Correctly() {

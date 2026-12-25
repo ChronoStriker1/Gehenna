@@ -920,36 +920,33 @@ public func resolveProfile(config: ProfilesConfig?, bundleId: String?) -> Layere
 }
 
 func loadMapping(config: DaemonConfig) throws -> DeviceMapping {
-  let loader = MappingLoader()
   if let mappingPath = config.mappingPath {
-    return try loader.load(from: URL(fileURLWithPath: mappingPath))
+    return try JSONConfigLoader.load(DeviceMapping.self, from: URL(fileURLWithPath: mappingPath), kind: "Mapping")
   }
   if let url = defaultMappingURL() {
-    return try loader.load(from: url)
+    return try JSONConfigLoader.load(DeviceMapping.self, from: url, kind: "Mapping")
   }
 
-  throw MappingError.fileNotFound
+  throw ConfigFileError.fileNotFound(kind: "Mapping")
 }
 
 func loadProfiles(config: DaemonConfig) throws -> ProfilesConfig {
-  let loader = ProfilesLoader()
   if let profilesPath = config.profilesPath {
-    return try loader.load(from: URL(fileURLWithPath: profilesPath))
+    return try JSONConfigLoader.load(ProfilesConfig.self, from: URL(fileURLWithPath: profilesPath), kind: "Profiles")
   }
   if let url = defaultProfilesURL() {
-    return try loader.load(from: url)
+    return try JSONConfigLoader.load(ProfilesConfig.self, from: url, kind: "Profiles")
   }
 
-  throw ProfilesError.fileNotFound
+  throw ConfigFileError.fileNotFound(kind: "Profiles")
 }
 
 func loadMacros(config: DaemonConfig) throws -> MacroLibrary {
-  let loader = MacroLibraryLoader()
   if let macrosPath = config.macrosPath {
-    return try loader.load(from: URL(fileURLWithPath: macrosPath))
+    return try JSONConfigLoader.load(MacroLibrary.self, from: URL(fileURLWithPath: macrosPath), kind: "Macros")
   }
   if let url = defaultMacrosURL() {
-    return try loader.load(from: url)
+    return try JSONConfigLoader.load(MacroLibrary.self, from: url, kind: "Macros")
   }
 
   return MacroLibrary(macros: [])

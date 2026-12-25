@@ -1579,10 +1579,9 @@ struct KeymapView: View {
   }
 
   private func loadMapping() {
-    let loader = MappingLoader()
     let url = repoRoot().appendingPathComponent("configs/tartarus-pro.windows-default.json")
     do {
-      let mapping = try loader.load(from: url)
+      let mapping = try JSONConfigLoader.load(DeviceMapping.self, from: url, kind: "Mapping")
       layoutRows = mapping.layout.rows
       labels = mapping.layout.labels
       mappingStatus = "Mapping: \(mapping.layout.name)"
@@ -1592,11 +1591,10 @@ struct KeymapView: View {
   }
 
   private func loadProfiles() {
-    let loader = ProfilesLoader()
     let url = profilesURL()
     let resolved = ensureProfilesFile(at: url)
     do {
-      let config = try loader.load(from: resolved)
+      let config = try JSONConfigLoader.load(ProfilesConfig.self, from: resolved, kind: "Profiles")
       profilesConfig = config
       if selectedProfileId == nil {
         selectedProfileId = config.activeProfileId ?? config.profiles.first?.id
@@ -1642,7 +1640,7 @@ struct KeymapView: View {
   private func writeProfiles(_ config: ProfilesConfig) -> Bool {
     let url = profilesURL()
     do {
-      try ProfilesLoader().save(config, to: url)
+      try JSONConfigLoader.save(config, to: url)
       profilesStatus = "Profiles: saved"
       return true
     } catch {
@@ -1765,10 +1763,9 @@ struct KeymapView: View {
   }
 
   private func loadMacros() {
-    let loader = MacroLibraryLoader()
     let url = macrosURL()
     do {
-      let library = try loader.load(from: url)
+      let library = try JSONConfigLoader.load(MacroLibrary.self, from: url, kind: "Macros")
       macrosLookup = library.lookupById()
     } catch {
       // leave lookup empty if missing
@@ -1964,9 +1961,8 @@ struct KeymapPopupView: View {
   }
 
   private func loadMapping() {
-    let loader = MappingLoader()
     let url = repoRoot().appendingPathComponent("configs/tartarus-pro.windows-default.json")
-    if let mapping = try? loader.load(from: url) {
+    if let mapping = try? JSONConfigLoader.load(DeviceMapping.self, from: url, kind: "Mapping") {
       layoutRows = mapping.layout.rows
       labels = mapping.layout.labels
     }
@@ -2033,16 +2029,14 @@ struct KeymapPopupView: View {
   }
 
   private func loadProfiles() {
-    let loader = ProfilesLoader()
     let url = profilesURL()
     let resolved = ensureProfilesFile(at: url)
-    profilesConfig = try? loader.load(from: resolved)
+    profilesConfig = try? JSONConfigLoader.load(ProfilesConfig.self, from: resolved, kind: "Profiles")
   }
 
   private func loadMacros() {
-    let loader = MacroLibraryLoader()
     let url = macrosURL()
-    if let library = try? loader.load(from: url) {
+    if let library = try? JSONConfigLoader.load(MacroLibrary.self, from: url, kind: "Macros") {
       macrosLookup = library.lookupById()
     }
   }
@@ -3090,10 +3084,9 @@ struct MacrosView: View {
   }
 
   private func loadMacros() {
-    let loader = MacroLibraryLoader()
     let url = ensureMacrosFile(at: macrosURL())
     do {
-      let library = try loader.load(from: url)
+      let library = try JSONConfigLoader.load(MacroLibrary.self, from: url, kind: "Macros")
       let normalized = normalizedState(macros: library.macros, groups: library.groups)
       macros = normalized.macros
       groups = normalized.groups

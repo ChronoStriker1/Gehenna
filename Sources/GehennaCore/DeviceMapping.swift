@@ -88,33 +88,46 @@ public struct DeviceMapping: Sendable, Codable, Equatable {
   }
 }
 
-public enum MappingError: Error, LocalizedError {
-  case fileNotFound
-  case decodeFailed
+public enum ConfigFileError: Error, LocalizedError {
+  case fileNotFound(kind: String)
+  case decodeFailed(kind: String, underlying: Error)
 
   public var errorDescription: String? {
     switch self {
-    case .fileNotFound:
-      return "Mapping file not found."
-    case .decodeFailed:
-      return "Failed to decode mapping file."
+    case let .fileNotFound(kind):
+      return "\(kind) file not found."
+    case let .decodeFailed(kind, underlying):
+      return "Failed to decode \(kind.lowercased()) file: \(underlying.localizedDescription)"
     }
   }
 }
 
-public struct MappingLoader {
-  public init() {}
-
-  public func load(from url: URL) throws -> DeviceMapping {
+public enum JSONConfigLoader {
+  public static func load<T: Decodable>(_ type: T.Type, from url: URL, kind: String) throws -> T {
     guard FileManager.default.fileExists(atPath: url.path) else {
-      throw MappingError.fileNotFound
+      throw ConfigFileError.fileNotFound(kind: kind)
     }
 
     let data = try Data(contentsOf: url)
     do {
-      return try JSONDecoder().decode(DeviceMapping.self, from: data)
+      return try JSONDecoder().decode(T.self, from: data)
     } catch {
-      throw MappingError.decodeFailed
+      throw ConfigFileError.decodeFailed(kind: kind, underlying: error)
     }
+  }
+
+  public static func save<T: Encodable>(
+    _ value: T,
+    to url: URL,
+    outputFormatting: JSONEncoder.OutputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
+  ) throws {
+    try FileManager.default.createDirectory(
+      at: url.deletingLastPathComponent(),
+      withIntermediateDirectories: true
+    )
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = outputFormatting
+    let data = try encoder.encode(value)
+    try data.write(to: url, options: .atomic)
   }
 }

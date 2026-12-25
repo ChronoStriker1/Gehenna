@@ -28,7 +28,7 @@ final class RuntimeReloadTests: XCTestCase {
     try "{ \"version\": 1, \"profiles\": [ }".data(using: .utf8)?.write(to: badProfilesURL)
 
     let result = runtime.reload(
-      loadProfiles: { try ProfilesLoader().load(from: badProfilesURL) },
+      loadProfiles: { try JSONConfigLoader.load(ProfilesConfig.self, from: badProfilesURL, kind: "Profiles") },
       loadMacros: { MacroLibrary(macros: [existingMacro]) }
     )
 
@@ -68,7 +68,7 @@ final class RuntimeReloadTests: XCTestCase {
 
     let result = runtime.reload(
       loadProfiles: { existingConfig },
-      loadMacros: { try MacroLibraryLoader().load(from: badMacrosURL) }
+      loadMacros: { try JSONConfigLoader.load(MacroLibrary.self, from: badMacrosURL, kind: "Macros") }
     )
 
     XCTAssertFalse(result.succeeded)
