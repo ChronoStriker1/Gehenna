@@ -186,8 +186,42 @@ func sendLightingControlToDaemon(_ options: LightingOptions) -> DaemonControlRes
   return try? sendDaemonControl(request)
 }
 
-func parseCommon(args: [String], indexStart: Int, filter: inout HIDFilter) -> (Int, String?) {
-  filter.parseArguments(args, from: indexStart)
+func parseCommon(
+  args: [String],
+  index: inout Int,
+  filter: inout HIDFilter,
+  deviceIndex: inout Int?,
+  allowIndex: Bool,
+  seize: inout Bool,
+  allowSeize: Bool
+) -> Bool {
+  let arg = args[index]
+  if allowIndex && arg == "--index" {
+    index += 1
+    guard index < args.count, let value = parseInt(args[index]), value >= 0 else {
+      print("Invalid --index value")
+      return false
+    }
+    deviceIndex = value
+    index += 1
+    return true
+  }
+  if allowSeize && arg == "--seize" {
+    seize = true
+    index += 1
+    return true
+  }
+  let (newIndex, error) = filter.parseArguments(args, from: index)
+  if let error {
+    print(error)
+    return false
+  }
+  if newIndex == index {
+    print("Unknown argument: \(arg)")
+    return false
+  }
+  index = newIndex
+  return true
 }
 
 func parseArgs() -> Command? {
@@ -200,77 +234,54 @@ func parseArgs() -> Command? {
   }
 
   let command = args[0]
+  var index = 1
   switch command {
   case "list":
     var options = ListOptions()
-    var index = 1
+    var unusedIndex: Int?
+    var unusedSeize = false
     while index < args.count {
-      let arg = args[index]
-      if arg == "--json" {
+      if args[index] == "--json" {
         options.jsonOutput = true
         index += 1
         continue
       }
-
-      let (newIndex, error) = parseCommon(args: args, indexStart: index, filter: &options.filter)
-      if let error {
-        print(error)
+      guard parseCommon(
+        args: args,
+        index: &index,
+        filter: &options.filter,
+        deviceIndex: &unusedIndex,
+        allowIndex: false,
+        seize: &unusedSeize,
+        allowSeize: false
+      ) else {
         return nil
       }
-      if newIndex == index {
-        print("Unknown argument: \(arg)")
-        return nil
-      }
-      index = newIndex
     }
     return .list(options)
 
   case "describe":
     var options = DescribeOptions()
-    var index = 1
+    var unusedSeize = false
     while index < args.count {
-      let arg = args[index]
-      switch arg {
-      case "--index":
-        index += 1
-        guard index < args.count, let value = parseInt(args[index]), value >= 0 else {
-          print("Invalid --index value")
-          return nil
-        }
-        options.index = value
-        index += 1
-        continue
-      default:
-        let (newIndex, error) = parseCommon(args: args, indexStart: index, filter: &options.filter)
-        if let error {
-          print(error)
-          return nil
-        }
-        if newIndex == index {
-          print("Unknown argument: \(arg)")
-          return nil
-        }
-        index = newIndex
-        continue
+      guard parseCommon(
+        args: args,
+        index: &index,
+        filter: &options.filter,
+        deviceIndex: &options.index,
+        allowIndex: true,
+        seize: &unusedSeize,
+        allowSeize: false
+      ) else {
+        return nil
       }
     }
     return .describe(options)
 
   case "listen":
     var options = ListenOptions()
-    var index = 1
     while index < args.count {
-      let arg = args[index]
-      switch arg {
-      case "--index":
-        index += 1
-        guard index < args.count, let value = parseInt(args[index]), value >= 0 else {
-          print("Invalid --index value")
-          return nil
-        }
-        options.index = value
-        index += 1
-        continue
+      switch args[index] {
       case "--duration":
         index += 1
         guard index < args.count, let value = Double(args[index]), value > 0 else {
@@ -279,79 +290,50 @@ func parseArgs() -> Command? {
         }
         options.duration = value
         index += 1
-        continue
       case "--values":
         options.mode = .values
         index += 1
-        continue
       case "--decode":
         options.decode = true
         index += 1
-        continue
-      case "--seize":
-        options.seize = true
-        index += 1
-        continue
       default:
-        let (newIndex, error) = parseCommon(args: args, indexStart: index, filter: &options.filter)
-        if let error {
-          print(error)
+        guard parseCommon(
+          args: args,
+          index: &index,
+          filter: &options.filter,
+          deviceIndex: &options.index,
+          allowIndex: true,
+          seize: &options.seize,
+          allowSeize: true
+        ) else {
           return nil
         }
-        if newIndex == index {
-          print("Unknown argument: \(arg)")
-          return nil
-        }
-        index = newIndex
-        continue
       }
     }
     return .listen(options)
 
   case "reports":
     var options = ReportsOptions()
-    var index = 1
+    var unusedSeize = false
     while index < args.count {
-      let arg = args[index]
-      switch arg {
-      case "--index":
-        index += 1
-        guard index < args.count, let value = parseInt(args[index]), value >= 0 else {
-          print("Invalid --index value")
-          return nil
-        }
-        options.index = value
-        index += 1
-        continue
-      default:
-        let (newIndex, error) = parseCommon(args: args, indexStart: index, filter: &options.filter)
-        if let error {
-          print(error)
-          return nil
-        }
-        if newIndex == index {
-          print("Unknown argument: \(arg)")
-          return nil
-        }
-        index = newIndex
+      guard parseCommon(
+        args: args,
+        index: &index,
+        filter: &options.filter,
+        deviceIndex: &options.index,
+        allowIndex: true,
+        seize: &unusedSeize,
+        allowSeize: false
+      ) else {
+        return nil
       }
     }
     return .reports(options)
 
   case "report-get":
     var options = ReportGetOptions()
-    var index = 1
     while index < args.count {
-      let arg = args[index]
-      switch arg {
-      case "--index":
-        index += 1
-        guard index < args.count, let value = parseInt(args[index]), value >= 0 else {
-          print("Invalid --index value")
-          return nil
-        }
-        options.index = value
-        index += 1
+      switch args[index] {
       case "--type":
         index += 1
         guard index < args.count, let type = parseReportType(args[index]) else {
@@ -376,20 +358,18 @@ func parseArgs() -> Command? {
         }
         options.length = value
         index += 1
-      case "--seize":
-        options.seize = true
-        index += 1
       default:
-        let (newIndex, error) = parseCommon(args: args, indexStart: index, filter: &options.filter)
-        if let error {
-          print(error)
+        guard parseCommon(
+          args: args,
+          index: &index,
+          filter: &options.filter,
+          deviceIndex: &options.index,
+          allowIndex: true,
+          seize: &options.seize,
+          allowSeize: true
+        ) else {
           return nil
         }
-        if newIndex == index {
-          print("Unknown argument: \(arg)")
-          return nil
-        }
-        index = newIndex
       }
     }
     guard options.reportId != nil else {
@@ -400,18 +380,8 @@ func parseArgs() -> Command? {
 
   case "report-set":
     var options = ReportSetOptions()
-    var index = 1
     while index < args.count {
-      let arg = args[index]
-      switch arg {
-      case "--index":
-        index += 1
-        guard index < args.count, let value = parseInt(args[index]), value >= 0 else {
-          print("Invalid --index value")
-          return nil
-        }
-        options.index = value
-        index += 1
+      switch args[index] {
       case "--type":
         index += 1
         guard index < args.count, let type = parseReportType(args[index]) else {
@@ -436,20 +406,18 @@ func parseArgs() -> Command? {
         }
         options.data = data
         index += 1
-      case "--seize":
-        options.seize = true
-        index += 1
       default:
-        let (newIndex, error) = parseCommon(args: args, indexStart: index, filter: &options.filter)
-        if let error {
-          print(error)
+        guard parseCommon(
+          args: args,
+          index: &index,
+          filter: &options.filter,
+          deviceIndex: &options.index,
+          allowIndex: true,
+          seize: &options.seize,
+          allowSeize: true
+        ) else {
           return nil
         }
-        if newIndex == index {
-          print("Unknown argument: \(arg)")
-          return nil
-        }
-        index = newIndex
       }
     }
     guard options.reportId != nil else {
@@ -464,18 +432,8 @@ func parseArgs() -> Command? {
 
   case "lighting-probe":
     var options = LightingProbeOptions()
-    var index = 1
     while index < args.count {
-      let arg = args[index]
-      switch arg {
-      case "--index":
-        index += 1
-        guard index < args.count, let value = parseInt(args[index]), value >= 0 else {
-          print("Invalid --index value")
-          return nil
-        }
-        options.index = value
-        index += 1
+      switch args[index] {
       case "--length":
         index += 1
         guard index < args.count, let value = parseInt(args[index]), value > 0 else {
@@ -492,38 +450,26 @@ func parseArgs() -> Command? {
         }
         options.outputPath = args[index]
         index += 1
-      case "--seize":
-        options.seize = true
-        index += 1
       default:
-        let (newIndex, error) = parseCommon(args: args, indexStart: index, filter: &options.filter)
-        if let error {
-          print(error)
+        guard parseCommon(
+          args: args,
+          index: &index,
+          filter: &options.filter,
+          deviceIndex: &options.index,
+          allowIndex: true,
+          seize: &options.seize,
+          allowSeize: true
+        ) else {
           return nil
         }
-        if newIndex == index {
-          print("Unknown argument: \(arg)")
-          return nil
-        }
-        index = newIndex
       }
     }
     return .lightingProbe(options)
 
   case "lighting":
     var options = LightingOptions()
-    var index = 1
     while index < args.count {
-      let arg = args[index]
-      switch arg {
-      case "--index":
-        index += 1
-        guard index < args.count, let value = parseInt(args[index]), value >= 0 else {
-          print("Invalid --index value")
-          return nil
-        }
-        options.index = value
-        index += 1
+      switch args[index] {
       case "--static":
         index += 1
         guard index < args.count, let color = TartarusProLightingColor.fromHexString(args[index]) else {
@@ -583,20 +529,18 @@ func parseArgs() -> Command? {
       case "--readback":
         options.readback = true
         index += 1
-      case "--seize":
-        options.seize = true
-        index += 1
       default:
-        let (newIndex, error) = parseCommon(args: args, indexStart: index, filter: &options.filter)
-        if let error {
-          print(error)
+        guard parseCommon(
+          args: args,
+          index: &index,
+          filter: &options.filter,
+          deviceIndex: &options.index,
+          allowIndex: true,
+          seize: &options.seize,
+          allowSeize: true
+        ) else {
           return nil
         }
-        if newIndex == index {
-          print("Unknown argument: \(arg)")
-          return nil
-        }
-        index = newIndex
       }
     }
     if options.staticColor == nil
