@@ -54,7 +54,7 @@ final class DaemonController: ObservableObject {
   private var lastExternalBundleId: String? = nil
   private var workspaceObserver: NSObjectProtocol? = nil
   private var statusReader: DispatchSourceRead? = nil
-  private var statusSocketFd: Int32? = nil
+  private var daemonPID: pid_t = 0
   private var lastKeymapPopupToken = 0
 
   @Published var startMinimized: Bool {
@@ -287,7 +287,9 @@ final class DaemonController: ObservableObject {
     timer?.invalidate()
     timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
       DispatchQueue.main.async {
-        self?.refreshLog()
+        if NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) {
+          self?.refreshLog()
+        }
         self?.updateActiveBundleId()
       }
     }
@@ -467,19 +469,18 @@ final class DaemonController: ObservableObject {
   }
 
   func refreshStatus() {
-    let pids = runningDaemonPIDs()
-    isRunning = !pids.isEmpty
-    if isRunning {
-      status = "Running (pid \(pids[0]))"
-    } else {
-      status = "Stopped"
-    }
+    startStatusSocket()
+    let running = statusReader != nil
+    publish(\.isRunning, running)
+    publish(\.status, running ? "Running (pid \(daemonPID))" : "Stopped")
+  }
 
-    // status fields update via socket
-    if isRunning {
-      startStatusSocket()
-    } else {
-      resetStatusSocket()
+  private func publish<Value: Equatable>(
+    _ field: ReferenceWritableKeyPath<DaemonController, Value>,
+    _ value: Value
+  ) {
+    if self[keyPath: field] != value {
+      self[keyPath: field] = value
     }
   }
 
@@ -491,7 +492,6 @@ final class DaemonController: ObservableObject {
     guard statusReader == nil else { return }
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else { return }
-    statusSocketFd = fd
 
     var addr = sockaddr_un()
     addr.sun_family = sa_family_t(AF_UNIX)
@@ -512,9 +512,10 @@ final class DaemonController: ObservableObject {
         Darwin.connect(fd, saPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
       }
     }
-    guard connectResult == 0 else {
+    var pidLength = socklen_t(MemoryLayout<pid_t>.size)
+    guard connectResult == 0,
+          getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &daemonPID, &pidLength) == 0 else {
       close(fd)
-      statusSocketFd = nil
       return
     }
 
@@ -568,15 +569,11 @@ final class DaemonController: ObservableObject {
   private func resetStatusSocket() {
     statusReader?.cancel()
     statusReader = nil
-    if let fd = statusSocketFd {
-      close(fd)
-    }
-    statusSocketFd = nil
   }
 
   func updateActiveBundleId() {
     guard let app = NSWorkspace.shared.frontmostApplication else {
-      activeAppStatus = "Active app unavailable."
+      publish(\.activeAppStatus, "Active app unavailable.")
       return
     }
     var bundleId = app.bundleIdentifier
@@ -589,12 +586,12 @@ final class DaemonController: ObservableObject {
       if let lastExternalBundleId {
         resolvedId = lastExternalBundleId
       } else {
-        activeAppStatus = "Active app is Gehenna. Waiting for external app."
+        publish(\.activeAppStatus, "Active app is Gehenna. Waiting for external app.")
         return
       }
     }
     guard let resolvedId else {
-      activeAppStatus = "Active app has no bundle id."
+      publish(\.activeAppStatus, "Active app has no bundle id.")
       return
     }
     writeActiveBundleId(resolvedId)
@@ -611,7 +608,7 @@ final class DaemonController: ObservableObject {
   private func sendActiveBundleId(_ bundleId: String) {
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else {
-      activeAppStatus = "Active app socket failed."
+      publish(\.activeAppStatus, "Active app socket failed.")
       return
     }
     var one: Int32 = 1
@@ -638,37 +635,37 @@ final class DaemonController: ObservableObject {
     }
     guard connectResult == 0 else {
       close(fd)
-      activeAppStatus = "Daemon not running."
+      publish(\.activeAppStatus, "Daemon not running.")
       return
     }
 
     let message = ActiveAppMessage(bundleId: bundleId)
     guard let data = try? JSONEncoder().encode(message) else {
       close(fd)
-      activeAppStatus = "Failed to encode bundle id."
+      publish(\.activeAppStatus, "Failed to encode bundle id.")
       return
     }
     _ = data.withUnsafeBytes { ptr in
       write(fd, ptr.baseAddress, data.count)
     }
     close(fd)
-    activeBundleId = bundleId
-    activeAppStatus = "Active app sent."
+    publish(\.activeBundleId, bundleId)
+    publish(\.activeAppStatus, "Active app sent.")
   }
 
   func refreshLog() {
     guard let logURL = daemonLogURL() else {
-      logText = "No log found yet."
+      publish(\.logText, "No log found yet.")
       return
     }
     guard let data = try? Data(contentsOf: logURL),
           let text = String(data: data, encoding: .utf8) else {
-      logText = "No log found yet."
+      publish(\.logText, "No log found yet.")
       return
     }
     let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
     let tail = lines.suffix(200).joined(separator: "\n")
-    logText = tail
+    publish(\.logText, tail)
   }
 
   func clearLog() {
@@ -3323,6 +3320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   private var profileMenuItem: NSMenuItem?
   private let controller = DaemonController.shared
   private var menuTimer: Timer?
+  private var iconShowsRunning: Bool?
 
   func applicationWillFinishLaunching(_ notification: Notification) {
     if daemonModeArgumentsFromCommandLine() != nil {
@@ -3374,6 +3372,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       return false
     }
     return true
+  }
+
+  func windowDidChangeOcclusionState(_ notification: Notification) {
+    guard let window = notification.object as? NSWindow, window.isVisible else { return }
+    controller.refreshLog()
   }
 
   private func applyWindowBehavior() {
@@ -3443,16 +3446,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   private func refreshMenuStatus() {
     controller.refreshStatus()
     let statusText = controller.isRunning ? "Running" : "Stopped"
-    statusMenuItem?.title = "Status: \(statusText) • Layer \(controller.currentLayer)"
-    if let profile = controller.profileName {
-      profileMenuItem?.title = "Profile: \(profile)"
-    } else {
-      profileMenuItem?.title = "Profile: (none)"
+    let statusTitle = "Status: \(statusText) • Layer \(controller.currentLayer)"
+    if statusMenuItem?.title != statusTitle {
+      statusMenuItem?.title = statusTitle
+    }
+    let profileTitle = "Profile: \(controller.profileName ?? "(none)")"
+    if profileMenuItem?.title != profileTitle {
+      profileMenuItem?.title = profileTitle
     }
     updateStatusIcon(isRunning: controller.isRunning)
   }
 
   private func updateStatusIcon(isRunning: Bool) {
+    guard iconShowsRunning != isRunning else { return }
+    iconShowsRunning = isRunning
     let symbolName = isRunning ? "square.grid.3x3.fill" : "square.grid.3x3"
     if let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Gehenna") {
       image.isTemplate = true
