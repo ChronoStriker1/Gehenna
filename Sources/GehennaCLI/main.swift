@@ -190,24 +190,22 @@ func parseCommon(
   args: [String],
   index: inout Int,
   filter: inout HIDFilter,
-  deviceIndex: inout Int?,
-  allowIndex: Bool,
-  seize: inout Bool,
-  allowSeize: Bool
+  deviceIndex: UnsafeMutablePointer<Int?>? = nil,
+  seize: UnsafeMutablePointer<Bool>? = nil
 ) -> Bool {
   let arg = args[index]
-  if allowIndex && arg == "--index" {
+  if let deviceIndex, arg == "--index" {
     index += 1
     guard index < args.count, let value = parseInt(args[index]), value >= 0 else {
       print("Invalid --index value")
       return false
     }
-    deviceIndex = value
+    deviceIndex.pointee = value
     index += 1
     return true
   }
-  if allowSeize && arg == "--seize" {
-    seize = true
+  if let seize, arg == "--seize" {
+    seize.pointee = true
     index += 1
     return true
   }
@@ -238,8 +236,6 @@ func parseArgs() -> Command? {
   switch command {
   case "list":
     var options = ListOptions()
-    var unusedIndex: Int?
-    var unusedSeize = false
     while index < args.count {
       if args[index] == "--json" {
         options.jsonOutput = true
@@ -249,11 +245,7 @@ func parseArgs() -> Command? {
       guard parseCommon(
         args: args,
         index: &index,
-        filter: &options.filter,
-        deviceIndex: &unusedIndex,
-        allowIndex: false,
-        seize: &unusedSeize,
-        allowSeize: false
+        filter: &options.filter
       ) else {
         return nil
       }
@@ -262,16 +254,12 @@ func parseArgs() -> Command? {
 
   case "describe":
     var options = DescribeOptions()
-    var unusedSeize = false
     while index < args.count {
       guard parseCommon(
         args: args,
         index: &index,
         filter: &options.filter,
-        deviceIndex: &options.index,
-        allowIndex: true,
-        seize: &unusedSeize,
-        allowSeize: false
+        deviceIndex: &options.index
       ) else {
         return nil
       }
@@ -302,9 +290,7 @@ func parseArgs() -> Command? {
           index: &index,
           filter: &options.filter,
           deviceIndex: &options.index,
-          allowIndex: true,
-          seize: &options.seize,
-          allowSeize: true
+          seize: &options.seize
         ) else {
           return nil
         }
@@ -314,16 +300,12 @@ func parseArgs() -> Command? {
 
   case "reports":
     var options = ReportsOptions()
-    var unusedSeize = false
     while index < args.count {
       guard parseCommon(
         args: args,
         index: &index,
         filter: &options.filter,
-        deviceIndex: &options.index,
-        allowIndex: true,
-        seize: &unusedSeize,
-        allowSeize: false
+        deviceIndex: &options.index
       ) else {
         return nil
       }
@@ -364,9 +346,7 @@ func parseArgs() -> Command? {
           index: &index,
           filter: &options.filter,
           deviceIndex: &options.index,
-          allowIndex: true,
-          seize: &options.seize,
-          allowSeize: true
+          seize: &options.seize
         ) else {
           return nil
         }
@@ -412,9 +392,7 @@ func parseArgs() -> Command? {
           index: &index,
           filter: &options.filter,
           deviceIndex: &options.index,
-          allowIndex: true,
-          seize: &options.seize,
-          allowSeize: true
+          seize: &options.seize
         ) else {
           return nil
         }
@@ -456,9 +434,7 @@ func parseArgs() -> Command? {
           index: &index,
           filter: &options.filter,
           deviceIndex: &options.index,
-          allowIndex: true,
-          seize: &options.seize,
-          allowSeize: true
+          seize: &options.seize
         ) else {
           return nil
         }
@@ -535,9 +511,7 @@ func parseArgs() -> Command? {
           index: &index,
           filter: &options.filter,
           deviceIndex: &options.index,
-          allowIndex: true,
-          seize: &options.seize,
-          allowSeize: true
+          seize: &options.seize
         ) else {
           return nil
         }
