@@ -168,4 +168,57 @@ final class WheelInputTests: XCTestCase {
     ])
     XCTAssertEqual(injector.scrollEvents, [6])
   }
+
+  func testWheelUseDuringLayerHoldMarksHoldUsedAndPreventsLayerToggle() {
+    let injector = RecordingEventInjector()
+    let runner = MacroRunner(injector: injector)
+    let dispatcher = ActionDispatcher(injector: injector, macroRunner: runner)
+    let profile = LayeredProfile(
+      id: UUID(),
+      name: "Default",
+      layers: [
+        "2": [
+          "wheel.scroll": Action(type: .scroll, scrollMultiplier: 1),
+          "wheel.click": Action(type: .key, keyCode: 44, modifiers: [])
+        ]
+      ]
+    )
+
+    var layerState = LayerHoldState()
+    layerState.beginHold()
+    XCTAssertEqual(layerState.effectiveLayer, 2)
+    if let scrollState = dispatcher.handleValueInput(
+      inputId: "wheel.scroll",
+      kind: .axis,
+      value: 1,
+      layer: layerState.effectiveLayer,
+      profile: profile,
+      macroLookup: [:]
+    ) {
+      layerState.recordInput(state: scrollState)
+    }
+    let afterScroll = layerState.endHold()
+    XCTAssertFalse(afterScroll.toggled)
+    XCTAssertEqual(layerState.currentLayer, 1)
+
+    layerState.beginHold()
+    if let clickState = dispatcher.handleValueInput(
+      inputId: "wheel.click",
+      kind: .button,
+      value: 1,
+      layer: layerState.effectiveLayer,
+      profile: profile,
+      macroLookup: [:]
+    ) {
+      layerState.recordInput(state: clickState)
+    }
+    let afterClick = layerState.endHold()
+    XCTAssertFalse(afterClick.toggled)
+    XCTAssertEqual(layerState.currentLayer, 1)
+
+    layerState.beginHold()
+    let afterTapOnly = layerState.endHold()
+    XCTAssertTrue(afterTapOnly.toggled)
+    XCTAssertEqual(layerState.currentLayer, 2)
+  }
 }

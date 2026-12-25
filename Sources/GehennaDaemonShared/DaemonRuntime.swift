@@ -1858,6 +1858,56 @@ struct DeviceConnectionTracker<ID: Hashable> {
   }
 }
 
+struct LayerHoldState: Equatable {
+  private(set) var currentLayer = 1
+  private(set) var isHolding = false
+  private(set) var usedAsModifier = false
+  private(set) var popupTriggered = false
+
+  var effectiveLayer: Int {
+    isHolding ? (currentLayer % 3 + 1) : currentLayer
+  }
+
+  mutating func beginHold() {
+    isHolding = true
+    usedAsModifier = false
+    popupTriggered = false
+  }
+
+  mutating func recordInput(state: String) {
+    if isHolding && (state == "pressed" || state == "axis") {
+      usedAsModifier = true
+    }
+  }
+
+  mutating func triggerPopup() -> Bool {
+    guard isHolding && !popupTriggered else {
+      return false
+    }
+    popupTriggered = true
+    return true
+  }
+
+  mutating func endHold() -> (toggled: Bool, dismissedPopup: Bool) {
+    isHolding = false
+    let dismissedPopup = popupTriggered
+    var toggled = false
+    if !popupTriggered && !usedAsModifier {
+      currentLayer = currentLayer % 3 + 1
+      toggled = true
+    }
+    usedAsModifier = false
+    popupTriggered = false
+    return (toggled: toggled, dismissedPopup: dismissedPopup)
+  }
+
+  mutating func resetHold() {
+    isHolding = false
+    usedAsModifier = false
+    popupTriggered = false
+  }
+}
+
 func buildLookup(mapping: DeviceMapping) -> [InputKey: String] {
   var lookup: [InputKey: String] = [:]
   for (inputId, def) in mapping.inputs {
@@ -1892,9 +1942,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   let match = HIDMatch(vendorId: mapping.device.vendorId, productId: mapping.device.productId)
   let deviceMonitor = HIDDeviceMonitor(match: match)
 
-  var currentLayer = 1
-  var layerHoldActive = false
-  var layerUsedAsModifier = false
+  var layerState = LayerHoldState()
 
   let usedInterfaces = Set(mapping.inputs.values.map { $0.hid.interface })
   var listeners: [AnyObject] = []
@@ -1930,7 +1978,6 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   let statusPublisher = StatusPublisher()
   var keymapPopupToken = 0
   var layerHoldTimer: DispatchSourceTimer?
-  var layerPopupTriggered = false
   var keymapPopupVisible = false
   var lightingListeners: [HIDInputListener] = []
   var activeLightingListenerIndex = 0
@@ -1953,8 +2000,8 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
       pid: Int(getpid()),
       deviceName: mapping.device.name,
       connected: connectionTracker.isConnected,
-      layer: currentLayer,
-      layerModifier: layerHoldActive,
+      layer: layerState.currentLayer,
+      layerModifier: layerState.isHolding,
       profileName: profile?.name,
       bundleId: bundleId,
       lastEvent: lastEvent,
@@ -2165,26 +2212,8 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     listeners.append(controlServer)
   }
 
-  func toggleLayerIfNeeded() {
-    if layerUsedAsModifier {
-      return
-    }
-    currentLayer = currentLayer % 3 + 1
-    let (profilesConfig, _) = runtime.snapshot()
-    let profile = resolveProfile(config: profilesConfig, bundleId: activeAppState.get())
-    dispatcher.handleContextChange(profileId: profile?.id, layer: effectiveLayer())
-    if config.logInputEvents {
-      print("[layer] switched to \(currentLayer)")
-    }
-    applyLayerLighting(currentLayer)
-    publishStatus(lastEvent: "layer switched to \(currentLayer)")
-  }
-
   func effectiveLayer() -> Int {
-    if layerHoldActive {
-      return currentLayer % 3 + 1
-    }
-    return currentLayer
+    layerState.effectiveLayer
   }
 
   func handleAxisAction(inputId: String, value: Int) {
@@ -2352,9 +2381,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     suppressedKeys.clear()
     layerHoldTimer?.cancel()
     layerHoldTimer = nil
-    layerHoldActive = false
-    layerUsedAsModifier = false
-    layerPopupTriggered = false
+    layerState.resetHold()
     keymapPopupVisible = false
   }
 
@@ -2386,7 +2413,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     }
 
     if config.enableLighting {
-      applyLayerLighting(currentLayer)
+      applyLayerLighting(layerState.currentLayer)
     }
   }
 
@@ -2437,12 +2464,13 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
               macroLookup: macroLookup,
               enableOutput: enableOutput
             ) {
+              layerState.recordInput(state: state)
               emit(InputEvent(
                 inputId: inputId,
                 state: state,
                 value: kind == .axis ? event.intValue : nil,
                 layer: layer,
-                layerModifier: layerHoldActive
+                layerModifier: layerState.isHolding
               ))
             }
           }, openOptions: options)
@@ -2469,9 +2497,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
               let hadLayer = previous.contains(.leftAlt)
 
               if hasLayerNow && !hadLayer {
-                layerHoldActive = true
-                layerUsedAsModifier = false
-                layerPopupTriggered = false
+                layerState.beginHold()
                 let (profilesConfig, _) = runtime.snapshot()
                 let profile = resolveProfile(config: profilesConfig, bundleId: activeAppState.get())
                 dispatcher.handleContextChange(profileId: profile?.id, layer: effectiveLayer())
@@ -2479,11 +2505,12 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
                 let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
                 timer.schedule(deadline: .now() + 5.0)
                 timer.setEventHandler {
-                  if layerHoldActive && !layerPopupTriggered {
-                    layerPopupTriggered = true
-                    keymapPopupVisible = true
-                    keymapPopupToken += 1
-                    publishStatus(lastEvent: "keymap popup")
+                  performOnDaemonRunLoop {
+                    if layerState.triggerPopup() {
+                      keymapPopupVisible = true
+                      keymapPopupToken += 1
+                      publishStatus(lastEvent: "keymap popup")
+                    }
                   }
                 }
                 layerHoldTimer = timer
@@ -2492,20 +2519,23 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
                   print("[layer] hold start")
                 }
               } else if !hasLayerNow && hadLayer {
-                layerHoldActive = false
                 layerHoldTimer?.cancel()
                 layerHoldTimer = nil
-                if !layerPopupTriggered {
-                  toggleLayerIfNeeded()
-                }
+                let holdOutcome = layerState.endHold()
                 let (profilesConfig, _) = runtime.snapshot()
                 let profile = resolveProfile(config: profilesConfig, bundleId: activeAppState.get())
                 dispatcher.handleContextChange(profileId: profile?.id, layer: effectiveLayer())
+                if holdOutcome.toggled {
+                  if config.logInputEvents {
+                    print("[layer] switched to \(layerState.currentLayer)")
+                  }
+                  applyLayerLighting(layerState.currentLayer)
+                  publishStatus(lastEvent: "layer switched to \(layerState.currentLayer)")
+                }
                 keymapPopupVisible = false
-                if layerPopupTriggered {
+                if holdOutcome.dismissedPopup {
                   publishStatus(lastEvent: "keymap popup dismissed")
                 }
-                layerUsedAsModifier = false
                 if config.logInputEvents {
                   print("[layer] hold end")
                 }
@@ -2528,8 +2558,8 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
             let released = previous.subtracting(currentSet)
             previousKeys[interfaceIndex] = currentSet
 
-            if layerHoldActive, !pressed.isEmpty {
-              layerUsedAsModifier = true
+            if !pressed.isEmpty {
+              layerState.recordInput(state: "pressed")
             }
 
             func recordSuppression(_ key: InputKey) {
@@ -2558,7 +2588,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
                   state: "pressed",
                   value: nil,
                   layer: effectiveLayer(),
-                  layerModifier: layerHoldActive
+                  layerModifier: layerState.isHolding
                 )
                 emit(event)
                 if enableOutput {
@@ -2578,7 +2608,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
                   state: "released",
                   value: nil,
                   layer: effectiveLayer(),
-                  layerModifier: layerHoldActive
+                  layerModifier: layerState.isHolding
                 )
                 emit(event)
                 if enableOutput {
