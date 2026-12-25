@@ -14,7 +14,6 @@ else
 fi
 LOG_DIR="$USER_HOME/Library/Logs/Gehenna"
 LOG_FILE="$LOG_DIR/daemon.log"
-LOG_ARGS=""
 
 resolve_runtime_root() {
   if [ -d "$ROOT_DIR/configs" ]; then
@@ -75,15 +74,6 @@ resolve_daemon_bin() {
 
   return 1
 }
-
-if [ "${GEHENNA_LOG_INPUT:-0}" = "1" ]; then
-  LOG_ARGS="--log-input"
-fi
-
-SEIZE_FALLBACK_ARG=""
-if [ "${GEHENNA_SEIZE_FALLBACK:-1}" = "1" ]; then
-  SEIZE_FALLBACK_ARG="--seize-fallback"
-fi
 
 RUNTIME_ROOT="$(resolve_runtime_root)"
 
@@ -172,7 +162,7 @@ cd "$RUNTIME_ROOT"
 
 if [ "$(/usr/bin/id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "${GEHENNA_RUN_DAEMON_AS_SUDO_USER:-1}" = "1" ]; then
   exec /usr/bin/sudo -n -u "$SUDO_USER" -- \
-    "$BIN_PATH" --enable-output --seize $SEIZE_FALLBACK_ARG $LOG_ARGS "$@" >> "$LOG_FILE" 2>&1
+    "$BIN_PATH" --enable-output --seize --seize-fallback "$@" >> "$LOG_FILE" 2>&1
 fi
 
-exec "$BIN_PATH" --enable-output --seize $SEIZE_FALLBACK_ARG $LOG_ARGS "$@" >> "$LOG_FILE" 2>&1
+exec "$BIN_PATH" --enable-output --seize --seize-fallback "$@" >> "$LOG_FILE" 2>&1
