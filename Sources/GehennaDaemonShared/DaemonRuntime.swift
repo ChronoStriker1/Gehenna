@@ -940,6 +940,40 @@ final class MacroRunner {
   }
 
   func run(_ macro: Macro) {
+    let start = DispatchTime.now()
+    let timeline = Self.timeline(for: macro)
+    let immediate = timeline.prefix { $0.offsetMs == 0 }
+    for step in immediate {
+      DispatchQueue.main.async { [injector] in
+        injector.sendKey(usage: step.keyCode, modifiers: step.modifiers, isDown: step.isDown)
+      }
+    }
+
+    var next = immediate.count
+    guard next < timeline.count else {
+      return
+    }
+    let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
+    timer.setEventHandler { [injector] in
+      while next < timeline.count, start + .milliseconds(timeline[next].offsetMs) <= .now() {
+        let step = timeline[next]
+        injector.sendKey(usage: step.keyCode, modifiers: step.modifiers, isDown: step.isDown)
+        next += 1
+      }
+      if next < timeline.count {
+        timer.schedule(deadline: start + .milliseconds(timeline[next].offsetMs), leeway: .nanoseconds(0))
+      } else {
+        timer.cancel()
+      }
+    }
+    timer.schedule(deadline: start + .milliseconds(timeline[next].offsetMs), leeway: .nanoseconds(0))
+    timer.resume()
+  }
+
+  static func timeline(
+    for macro: Macro
+  ) -> [(offsetMs: Int, keyCode: Int, modifiers: [HIDModifier]?, isDown: Bool)] {
+    var timeline: [(offsetMs: Int, keyCode: Int, modifiers: [HIDModifier]?, isDown: Bool)] = []
     var offsetMs = 0
     for step in macro.steps {
       switch step.type {
@@ -949,13 +983,10 @@ final class MacroRunner {
         guard let keyCode = step.keyCode else {
           continue
         }
-        let isDown = step.type == .keyDown
-        let modifiers = step.modifiers
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(offsetMs)) { [injector] in
-          injector.sendKey(usage: keyCode, modifiers: modifiers, isDown: isDown)
-        }
+        timeline.append((offsetMs, keyCode, step.modifiers, step.type == .keyDown))
       }
     }
+    return timeline
   }
 }
 
