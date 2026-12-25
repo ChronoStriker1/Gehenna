@@ -278,10 +278,17 @@ func defaultMacrosURL() -> URL? {
   return nil
 }
 
+func sudoInvokingUser(
+  uid: uid_t = getuid(),
+  sudoUser: String? = ProcessInfo.processInfo.environment["SUDO_USER"]
+) -> UnsafeMutablePointer<passwd>? {
+  guard uid == 0, let sudoUser else { return nil }
+  return getpwnam(sudoUser)
+}
+
 func statusFileURL() -> URL? {
   let fm = FileManager.default
-  if let sudoUser = ProcessInfo.processInfo.environment["SUDO_USER"],
-     let pw = getpwnam(sudoUser) {
+  if let pw = sudoInvokingUser() {
     let home = String(cString: pw.pointee.pw_dir)
     let base = URL(fileURLWithPath: home)
       .appendingPathComponent("Library", isDirectory: true)
@@ -347,8 +354,7 @@ final class StatusPublisher {
 }
 
 func statusSocketPath() -> String {
-  if let sudoUser = ProcessInfo.processInfo.environment["SUDO_USER"],
-     let pw = getpwnam(sudoUser) {
+  if let pw = sudoInvokingUser() {
     let uid = pw.pointee.pw_uid
     return "/var/tmp/gehenna-status-\(uid).sock"
   }
@@ -389,8 +395,7 @@ func startStatusServer(publisher: StatusPublisher) -> DispatchSourceRead? {
   _ = listen(fd, 16)
   _ = fcntl(fd, F_SETFL, O_NONBLOCK)
 
-  if let sudoUser = ProcessInfo.processInfo.environment["SUDO_USER"],
-     let pw = getpwnam(sudoUser) {
+  if let pw = sudoInvokingUser() {
     let uid = pw.pointee.pw_uid
     let gid = pw.pointee.pw_gid
     _ = chown(path, uid, gid)
@@ -490,8 +495,7 @@ public struct DaemonControlResponse: Codable {
 }
 
 func activeAppSocketPath() -> String {
-  if let sudoUser = ProcessInfo.processInfo.environment["SUDO_USER"],
-     let pw = getpwnam(sudoUser) {
+  if let pw = sudoInvokingUser() {
     let uid = pw.pointee.pw_uid
     return "/var/tmp/gehenna-active-app-\(uid).sock"
   }
@@ -535,8 +539,7 @@ func startActiveAppServer(
   _ = listen(fd, 8)
   _ = fcntl(fd, F_SETFL, O_NONBLOCK)
 
-  if let sudoUser = ProcessInfo.processInfo.environment["SUDO_USER"],
-     let pw = getpwnam(sudoUser) {
+  if let pw = sudoInvokingUser() {
     let uid = pw.pointee.pw_uid
     let gid = pw.pointee.pw_gid
     _ = chown(path, uid, gid)
@@ -574,8 +577,7 @@ func startActiveAppServer(
 }
 
 func controlSocketPath() -> String {
-  if let sudoUser = ProcessInfo.processInfo.environment["SUDO_USER"],
-     let pw = getpwnam(sudoUser) {
+  if let pw = sudoInvokingUser() {
     let uid = pw.pointee.pw_uid
     return "/var/tmp/gehenna-control-\(uid).sock"
   }
@@ -618,8 +620,7 @@ func startControlServer(
   _ = listen(fd, 8)
   _ = fcntl(fd, F_SETFL, O_NONBLOCK)
 
-  if let sudoUser = ProcessInfo.processInfo.environment["SUDO_USER"],
-     let pw = getpwnam(sudoUser) {
+  if let pw = sudoInvokingUser() {
     let uid = pw.pointee.pw_uid
     let gid = pw.pointee.pw_gid
     _ = chown(path, uid, gid)
