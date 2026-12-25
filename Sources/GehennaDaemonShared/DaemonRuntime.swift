@@ -434,19 +434,23 @@ final class SingleInstanceLock: @unchecked Sendable {
   }
 }
 
-public func statusSocketPath(
-  uid: uid_t = getuid(),
-  sudoUser: String? = ProcessInfo.processInfo.environment["SUDO_USER"]
+private func daemonSocketPath(
+  name: String,
+  uid: uid_t,
+  sudoUser: String?
 ) -> String {
   if let pw = sudoInvokingUser(uid: uid, sudoUser: sudoUser) {
-    let resolvedUid = pw.pointee.pw_uid
-    return "/var/tmp/gehenna-status-\(resolvedUid).sock"
+    return "/var/tmp/gehenna-\(name)-\(pw.pointee.pw_uid).sock"
   }
-  return "/var/tmp/gehenna-status-\(uid).sock"
+  return "/var/tmp/gehenna-\(name)-\(uid).sock"
 }
 
-func startStatusServer(publisher: StatusPublisher) -> DispatchSourceRead? {
-  let path = statusSocketPath()
+private func startUnixServer(
+  path: String,
+  backlog: Int32,
+  queue: DispatchQueue,
+  onClient: @escaping (Int32) -> Void
+) -> DispatchSourceRead? {
   _ = unlink(path)
   let fd = socket(AF_UNIX, SOCK_STREAM, 0)
   if fd < 0 {
@@ -476,19 +480,15 @@ func startStatusServer(publisher: StatusPublisher) -> DispatchSourceRead? {
     return nil
   }
 
-  _ = listen(fd, 16)
+  _ = listen(fd, backlog)
   _ = fcntl(fd, F_SETFL, O_NONBLOCK)
 
   if let pw = sudoInvokingUser() {
-    let uid = pw.pointee.pw_uid
-    let gid = pw.pointee.pw_gid
-    _ = chown(path, uid, gid)
-    _ = chmod(path, S_IRUSR | S_IWUSR)
-  } else {
-    _ = chmod(path, S_IRUSR | S_IWUSR)
+    _ = chown(path, pw.pointee.pw_uid, pw.pointee.pw_gid)
   }
+  _ = chmod(path, S_IRUSR | S_IWUSR)
 
-  let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
+  let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
   source.setEventHandler {
     while true {
       var addr = sockaddr()
@@ -497,7 +497,7 @@ func startStatusServer(publisher: StatusPublisher) -> DispatchSourceRead? {
       if client < 0 {
         break
       }
-      publisher.addClient(client)
+      onClient(client)
     }
   }
   source.setCancelHandler {
@@ -506,6 +506,19 @@ func startStatusServer(publisher: StatusPublisher) -> DispatchSourceRead? {
   }
   source.resume()
   return source
+}
+
+public func statusSocketPath(
+  uid: uid_t = getuid(),
+  sudoUser: String? = ProcessInfo.processInfo.environment["SUDO_USER"]
+) -> String {
+  daemonSocketPath(name: "status", uid: uid, sudoUser: sudoUser)
+}
+
+func startStatusServer(publisher: StatusPublisher) -> DispatchSourceRead? {
+  startUnixServer(path: statusSocketPath(), backlog: 16, queue: .main) { client in
+    publisher.addClient(client)
+  }
 }
 
 final class ActiveAppState {
@@ -579,93 +592,32 @@ public func activeAppSocketPath(
   uid: uid_t = getuid(),
   sudoUser: String? = ProcessInfo.processInfo.environment["SUDO_USER"]
 ) -> String {
-  if let pw = sudoInvokingUser(uid: uid, sudoUser: sudoUser) {
-    let resolvedUid = pw.pointee.pw_uid
-    return "/var/tmp/gehenna-active-app-\(resolvedUid).sock"
-  }
-  return "/var/tmp/gehenna-active-app-\(uid).sock"
+  daemonSocketPath(name: "active-app", uid: uid, sudoUser: sudoUser)
 }
 
 func startActiveAppServer(
   state: ActiveAppState,
   onUpdate: @escaping (String?) -> Void
 ) -> DispatchSourceRead? {
-  let path = activeAppSocketPath()
-  _ = unlink(path)
-  let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-  if fd < 0 {
-    return nil
-  }
-
-  var addr = sockaddr_un()
-  addr.sun_family = sa_family_t(AF_UNIX)
-  let pathBytes = Array(path.utf8CString)
-  let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
-  let copyLen = min(pathBytes.count, maxLen)
-  _ = withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-    ptr.withMemoryRebound(to: CChar.self, capacity: copyLen) { buf in
-      pathBytes.withUnsafeBytes { bytes in
-        memcpy(buf, bytes.baseAddress, copyLen)
-      }
+  startUnixServer(
+    path: activeAppSocketPath(),
+    backlog: 8,
+    queue: DispatchQueue.global(qos: .userInteractive)
+  ) { client in
+    let data = readClientMessage(client)
+    close(client)
+    if let message = try? JSONDecoder().decode(ActiveAppMessage.self, from: data) {
+      state.set(message.bundleId)
+      onUpdate(message.bundleId)
     }
   }
-
-  let bindResult = withUnsafePointer(to: &addr) { ptr in
-    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
-      Darwin.bind(fd, saPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-    }
-  }
-  if bindResult != 0 {
-    close(fd)
-    return nil
-  }
-
-  _ = listen(fd, 8)
-  _ = fcntl(fd, F_SETFL, O_NONBLOCK)
-
-  if let pw = sudoInvokingUser() {
-    let uid = pw.pointee.pw_uid
-    let gid = pw.pointee.pw_gid
-    _ = chown(path, uid, gid)
-    _ = chmod(path, S_IRUSR | S_IWUSR)
-  } else {
-    _ = chmod(path, S_IRUSR | S_IWUSR)
-  }
-
-  let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: DispatchQueue.global(qos: .userInteractive))
-  source.setEventHandler {
-    while true {
-      var addr = sockaddr()
-      var len: socklen_t = socklen_t(MemoryLayout<sockaddr>.size)
-      let client = accept(fd, &addr, &len)
-      if client < 0 {
-        break
-      }
-      let data = readClientMessage(client)
-      close(client)
-      if let message = try? JSONDecoder().decode(ActiveAppMessage.self, from: data) {
-        state.set(message.bundleId)
-        onUpdate(message.bundleId)
-      }
-    }
-  }
-  source.setCancelHandler {
-    close(fd)
-    _ = unlink(path)
-  }
-  source.resume()
-  return source
 }
 
 public func controlSocketPath(
   uid: uid_t = getuid(),
   sudoUser: String? = ProcessInfo.processInfo.environment["SUDO_USER"]
 ) -> String {
-  if let pw = sudoInvokingUser(uid: uid, sudoUser: sudoUser) {
-    let resolvedUid = pw.pointee.pw_uid
-    return "/var/tmp/gehenna-control-\(resolvedUid).sock"
-  }
-  return "/var/tmp/gehenna-control-\(uid).sock"
+  daemonSocketPath(name: "control", uid: uid, sudoUser: sudoUser)
 }
 
 public enum DaemonSocketError: Error {
@@ -746,90 +698,34 @@ public func sendDaemonControl(_ request: DaemonControlRequest) throws -> DaemonC
 func startControlServer(
   handler: @escaping (DaemonControlRequest) -> DaemonControlResponse
 ) -> DispatchSourceRead? {
-  let path = controlSocketPath()
-  _ = unlink(path)
-  let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-  if fd < 0 {
-    return nil
-  }
+  startUnixServer(
+    path: controlSocketPath(),
+    backlog: 8,
+    queue: DispatchQueue.global(qos: .userInteractive)
+  ) { client in
+    _ = fcntl(client, F_SETFL, 0)
 
-  var addr = sockaddr_un()
-  addr.sun_family = sa_family_t(AF_UNIX)
-  let pathBytes = Array(path.utf8CString)
-  let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
-  let copyLen = min(pathBytes.count, maxLen)
-  _ = withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-    ptr.withMemoryRebound(to: CChar.self, capacity: copyLen) { buf in
-      pathBytes.withUnsafeBytes { bytes in
-        memcpy(buf, bytes.baseAddress, copyLen)
+    let data = readClientMessage(client)
+
+    let response: DaemonControlResponse
+    if let request = try? JSONDecoder().decode(DaemonControlRequest.self, from: data) {
+      response = handler(request)
+    } else {
+      response = DaemonControlResponse(
+        ok: false,
+        message: "Invalid control payload.",
+        readbackHex: nil
+      )
+    }
+
+    if let payload = try? JSONEncoder().encode(response) {
+      _ = payload.withUnsafeBytes { ptr in
+        write(client, ptr.baseAddress, payload.count)
       }
     }
+
+    close(client)
   }
-
-  let bindResult = withUnsafePointer(to: &addr) { ptr in
-    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
-      Darwin.bind(fd, saPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-    }
-  }
-  if bindResult != 0 {
-    close(fd)
-    return nil
-  }
-
-  _ = listen(fd, 8)
-  _ = fcntl(fd, F_SETFL, O_NONBLOCK)
-
-  if let pw = sudoInvokingUser() {
-    let uid = pw.pointee.pw_uid
-    let gid = pw.pointee.pw_gid
-    _ = chown(path, uid, gid)
-    _ = chmod(path, S_IRUSR | S_IWUSR)
-  } else {
-    _ = chmod(path, S_IRUSR | S_IWUSR)
-  }
-
-  let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: DispatchQueue.global(qos: .userInteractive))
-  source.setEventHandler {
-    while true {
-      var addr = sockaddr()
-      var len: socklen_t = socklen_t(MemoryLayout<sockaddr>.size)
-      let client = accept(fd, &addr, &len)
-      if client < 0 {
-        break
-      }
-
-      // Accepted sockets inherit nonblocking behavior from the listener on some systems.
-      // Switch client to blocking so we can reliably read the full JSON request.
-      _ = fcntl(client, F_SETFL, 0)
-
-      let data = readClientMessage(client)
-
-      let response: DaemonControlResponse
-      if let request = try? JSONDecoder().decode(DaemonControlRequest.self, from: data) {
-        response = handler(request)
-      } else {
-        response = DaemonControlResponse(
-          ok: false,
-          message: "Invalid control payload.",
-          readbackHex: nil
-        )
-      }
-
-      if let payload = try? JSONEncoder().encode(response) {
-        _ = payload.withUnsafeBytes { ptr in
-          write(client, ptr.baseAddress, payload.count)
-        }
-      }
-
-      close(client)
-    }
-  }
-  source.setCancelHandler {
-    close(fd)
-    _ = unlink(path)
-  }
-  source.resume()
-  return source
 }
 
 func readClientMessage(_ client: Int32) -> Data {
