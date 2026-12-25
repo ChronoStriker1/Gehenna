@@ -89,6 +89,92 @@ public enum HIDKeyMap {
     keyCodeToUsage[keyCode]
   }
 
+  public static func keyName(forUsage usage: UInt8) -> String {
+    switch usage {
+    case 0x00: return "None"
+    case 0x04...0x1D:
+      if let scalar = UnicodeScalar(Int(usage) - 0x04 + 65) {
+        return String(Character(scalar))
+      }
+      return String(format: "Key(0x%02X)", usage)
+    case 0x1E...0x26:
+      return String(Int(usage) - 0x1E + 1)
+    case 0x27: return "0"
+    case 0x28: return "Enter"
+    case 0x29: return "Escape"
+    case 0x2A: return "Backspace"
+    case 0x2B: return "Tab"
+    case 0x2C: return "Space"
+    case 0x2D: return "-"
+    case 0x2E: return "="
+    case 0x2F: return "["
+    case 0x30: return "]"
+    case 0x31: return "\\"
+    case 0x33: return ";"
+    case 0x34: return "'"
+    case 0x35: return "`"
+    case 0x36: return ","
+    case 0x37: return "."
+    case 0x38: return "/"
+    case 0x39: return "CapsLock"
+    case 0x3A...0x45:
+      return "F\(Int(usage) - 0x39)"
+    case 0x46: return "PrintScreen"
+    case 0x47: return "ScrollLock"
+    case 0x48: return "Pause"
+    case 0x49: return "Insert"
+    case 0x4A: return "Home"
+    case 0x4B: return "PageUp"
+    case 0x4C: return "Delete"
+    case 0x4D: return "End"
+    case 0x4E: return "PageDown"
+    case 0x4F: return "RightArrow"
+    case 0x50: return "LeftArrow"
+    case 0x51: return "DownArrow"
+    case 0x52: return "UpArrow"
+    case 0x53: return "NumLock"
+    case 0x54: return "Keypad /"
+    case 0x55: return "Keypad *"
+    case 0x56: return "Keypad -"
+    case 0x57: return "Keypad +"
+    case 0x58: return "Keypad Enter"
+    case 0x59...0x61:
+      return "Keypad \(Int(usage) - 0x59 + 1)"
+    case 0x62: return "Keypad 0"
+    case 0x63: return "Keypad ."
+    case 0x64: return "NonUS \\|"
+    case 0x65: return "App"
+    case 0x66: return "Power"
+    case 0x67: return "Keypad ="
+    case 0x68...0x73:
+      return "F\(Int(usage) - 0x68 + 13)"
+    case 0x74: return "Execute"
+    case 0x75: return "Help"
+    case 0x76: return "Menu"
+    case 0x77: return "Select"
+    case 0x78: return "Stop"
+    case 0x79: return "Again"
+    case 0x7A: return "Undo"
+    case 0x7B: return "Cut"
+    case 0x7C: return "Copy"
+    case 0x7D: return "Paste"
+    case 0x7E: return "Find"
+    case 0x7F: return "Mute"
+    case 0x80: return "VolumeUp"
+    case 0x81: return "VolumeDown"
+    case 0xE0: return "L-Ctrl"
+    case 0xE1: return "L-Shift"
+    case 0xE2: return "L-Alt"
+    case 0xE3: return "L-GUI"
+    case 0xE4: return "R-Ctrl"
+    case 0xE5: return "R-Shift"
+    case 0xE6: return "R-Alt"
+    case 0xE7: return "R-GUI"
+    default:
+      return String(format: "Key(0x%02X)", usage)
+    }
+  }
+
   public static func parseUsage(_ text: String) -> Int? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {

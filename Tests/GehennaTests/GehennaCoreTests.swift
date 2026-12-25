@@ -214,4 +214,21 @@ final class GehennaCoreTests: XCTestCase {
     let unwritableURL = blockingFile.appendingPathComponent("profiles.json")
     XCTAssertThrowsError(try loader.save(config, to: unwritableURL))
   }
+
+  func testHIDKeyMapNamesF1ThroughF24Correctly() {
+    XCTAssertEqual(HIDKeyMap.keyName(forUsage: 0x3A), "F1")
+    XCTAssertEqual(HIDKeyMap.keyName(forUsage: 0x45), "F12")
+    XCTAssertEqual(HIDKeyMap.keyName(forUsage: 0x68), "F13")
+    XCTAssertEqual(HIDKeyMap.keyName(forUsage: 0x69), "F14")
+    XCTAssertEqual(HIDKeyMap.keyName(forUsage: 0x6A), "F15")
+    XCTAssertEqual(HIDKeyMap.keyName(forUsage: 0x6B), "F16")
+    XCTAssertEqual(HIDKeyMap.keyName(forUsage: 0x6C), "F17")
+    XCTAssertEqual(HIDKeyMap.keyName(forUsage: 0x6D), "F18")
+    XCTAssertEqual(HIDKeyMap.keyName(forUsage: 0x6E), "F19")
+    XCTAssertEqual(HIDKeyMap.keyName(forUsage: 0x6F), "F20")
+    XCTAssertEqual(HIDKeyMap.keyName(forUsage: 0x70), "F21")
+    XCTAssertEqual(HIDKeyMap.keyName(forUsage: 0x71), "F22")
+    XCTAssertEqual(HIDKeyMap.keyName(forUsage: 0x72), "F23")
+    XCTAssertEqual(HIDKeyMap.keyName(forUsage: 0x73), "F24")
+  }
 }
