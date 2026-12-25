@@ -25,13 +25,6 @@ public struct HIDElementInfo: Sendable, Codable, Equatable {
   public let reportId: Int
   public let reportSize: Int
   public let reportCount: Int
-  public let logicalMin: Int
-  public let logicalMax: Int
-  public let physicalMin: Int
-  public let physicalMax: Int
-  public let unit: Int
-  public let unitExponent: Int
-  public let cookie: Int
 }
 
 public final class HIDDevice {
@@ -66,14 +59,7 @@ public final class HIDDevice {
         usage: Int(IOHIDElementGetUsage(element)),
         reportId: Int(IOHIDElementGetReportID(element)),
         reportSize: Int(IOHIDElementGetReportSize(element)),
-        reportCount: Int(IOHIDElementGetReportCount(element)),
-        logicalMin: Int(IOHIDElementGetLogicalMin(element)),
-        logicalMax: Int(IOHIDElementGetLogicalMax(element)),
-        physicalMin: Int(IOHIDElementGetPhysicalMin(element)),
-        physicalMax: Int(IOHIDElementGetPhysicalMax(element)),
-        unit: Int(IOHIDElementGetUnit(element)),
-        unitExponent: Int(IOHIDElementGetUnitExponent(element)),
-        cookie: Int(IOHIDElementGetCookie(element))
+        reportCount: Int(IOHIDElementGetReportCount(element))
       )
     }
     .sorted { lhs, rhs in
