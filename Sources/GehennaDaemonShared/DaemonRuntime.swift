@@ -111,17 +111,11 @@ final class RuntimeState: @unchecked Sendable {
 }
 
 public struct DaemonStatus: Codable {
-  public let pid: Int
-  public let deviceName: String
   public let connected: Bool
   public let layer: Int
-  public let layerModifier: Bool
   public let profileName: String?
-  public let bundleId: String?
   public let lastEvent: String?
-  public let keymapPopupToken: Int?
   public let keymapPopupVisible: Bool
-  public let updatedAt: String
 }
 
 public func normalizedModifiers(_ modifiers: [HIDModifier]?) -> [HIDModifier] {
@@ -1814,7 +1808,6 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   var lastBundleId: String? = nil
   let activeAppState = ActiveAppState()
   let statusPublisher = StatusPublisher()
-  var keymapPopupToken = 0
   var layerHoldTimer: DispatchSourceTimer?
   var keymapPopupVisible = false
   let lightingChannel = LightingChannel(logInputEvents: config.logInputEvents)
@@ -1838,17 +1831,11 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     let profile = resolveProfile(config: profilesConfig, bundleId: bundleId)
     lastBundleId = bundleId
     let status = DaemonStatus(
-      pid: Int(getpid()),
-      deviceName: mapping.device.name,
       connected: connectionTracker.isConnected,
       layer: layerState.currentLayer,
-      layerModifier: layerState.isHolding,
       profileName: profile?.name,
-      bundleId: bundleId,
       lastEvent: lastEvent,
-      keymapPopupToken: keymapPopupToken == 0 ? nil : keymapPopupToken,
-      keymapPopupVisible: keymapPopupVisible,
-      updatedAt: ISO8601DateFormatter().string(from: Date())
+      keymapPopupVisible: keymapPopupVisible
     )
     statusPublisher.publish(status)
   }
@@ -2320,7 +2307,6 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
                   performOnDaemonRunLoop {
                     if layerState.triggerPopup() {
                       keymapPopupVisible = true
-                      keymapPopupToken += 1
                       publishStatus(lastEvent: "keymap popup")
                     }
                   }

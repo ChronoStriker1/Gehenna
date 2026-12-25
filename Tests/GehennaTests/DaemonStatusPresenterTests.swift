@@ -56,17 +56,11 @@ final class DaemonStatusPresenterTests: XCTestCase {
     var liveState = DaemonLiveState()
     liveState.apply(
       DaemonStatus(
-        pid: 123,
-        deviceName: "Razer Tartarus Pro",
         connected: true,
         layer: 3,
-        layerModifier: true,
         profileName: "Photoshop",
-        bundleId: "com.adobe.Photoshop",
         lastEvent: "keymap popup",
-        keymapPopupToken: 4,
-        keymapPopupVisible: true,
-        updatedAt: "2026-12-25T00:00:00Z"
+        keymapPopupVisible: true
       )
     )
     XCTAssertTrue(liveState.deviceConnected)
