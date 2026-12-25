@@ -36,11 +36,18 @@ public struct HIDElementInfo: Sendable, Codable, Equatable {
 
 public final class HIDDevice {
   public let info: HIDDeviceInfo
+  public let runtimeIdentifier: UInt
   private let device: IOHIDDevice
+  private var scheduledRunLoop: CFRunLoop?
 
   init(device: IOHIDDevice) {
     self.device = device
+    self.runtimeIdentifier = UInt(bitPattern: Unmanaged.passUnretained(device).toOpaque())
     self.info = HIDDeviceInfo.from(device: device)
+  }
+
+  public func isSameDevice(as other: HIDDevice) -> Bool {
+    CFEqual(device, other.device)
   }
 
   public func elements() -> [HIDElementInfo] {
@@ -240,17 +247,21 @@ public final class HIDDevice {
   }
 
   func schedule() {
-    IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
+    let runLoop: CFRunLoop = CFRunLoopGetCurrent()
+    scheduledRunLoop = runLoop
+    IOHIDDeviceScheduleWithRunLoop(device, runLoop, CFRunLoopMode.defaultMode.rawValue)
   }
 
   func unschedule() {
-    IOHIDDeviceUnscheduleFromRunLoop(device, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
+    let runLoop: CFRunLoop = scheduledRunLoop ?? CFRunLoopGetCurrent()
+    IOHIDDeviceUnscheduleFromRunLoop(device, runLoop, CFRunLoopMode.defaultMode.rawValue)
+    scheduledRunLoop = nil
   }
 
   func registerInputReportCallback(
     buffer: inout [UInt8],
     context: UnsafeMutableRawPointer?,
-    callback: @escaping IOHIDReportCallback
+    callback: IOHIDReportCallback?
   ) {
     let count = buffer.count
     buffer.withUnsafeMutableBytes { rawBuffer in
@@ -269,7 +280,7 @@ public final class HIDDevice {
 
   func registerInputValueCallback(
     context: UnsafeMutableRawPointer?,
-    callback: @escaping IOHIDValueCallback
+    callback: IOHIDValueCallback?
   ) {
     IOHIDDeviceRegisterInputValueCallback(device, callback, context)
   }
@@ -345,8 +356,10 @@ public final class HIDInputListener {
       return
     }
 
+    device.registerInputReportCallback(buffer: &buffer, context: nil, callback: nil)
     device.unschedule()
     device.close()
+    handler = nil
     isRunning = false
   }
 
@@ -408,8 +421,10 @@ public final class HIDValueListener {
       return
     }
 
+    device.registerInputValueCallback(context: nil, callback: nil)
     device.unschedule()
     device.close()
+    handler = nil
     isRunning = false
   }
 

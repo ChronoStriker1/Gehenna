@@ -247,6 +247,110 @@ public struct HIDEnumerator {
   }
 }
 
+public final class HIDDeviceMonitor {
+  public typealias DeviceHandler = (HIDDevice) -> Void
+
+  private let match: HIDMatch?
+  private var manager: IOHIDManager?
+  private var runLoop: CFRunLoop?
+  private var onMatched: DeviceHandler?
+  private var onRemoved: DeviceHandler?
+
+  public init(match: HIDMatch? = nil) {
+    self.match = match
+  }
+
+  public func start(
+    onMatched: @escaping DeviceHandler,
+    onRemoved: @escaping DeviceHandler
+  ) throws -> [HIDDevice] {
+    stop()
+    let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+
+    if let matching = match?.toMatchingDictionary() {
+      IOHIDManagerSetDeviceMatching(manager, matching)
+    } else {
+      IOHIDManagerSetDeviceMatching(manager, nil)
+    }
+
+    let openResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+    guard openResult == kIOReturnSuccess else {
+      throw HIDError.managerOpenFailed(openResult)
+    }
+
+    self.manager = manager
+    self.onMatched = onMatched
+    self.onRemoved = onRemoved
+    let currentRunLoop: CFRunLoop = CFRunLoopGetCurrent()
+    self.runLoop = currentRunLoop
+
+    let initialDevices = devicesFrom(manager: manager)
+      .map { HIDDevice(device: $0) }
+      .sorted { lhs, rhs in
+        if lhs.info.vendorId != rhs.info.vendorId {
+          return lhs.info.vendorId < rhs.info.vendorId
+        }
+        if lhs.info.productId != rhs.info.productId {
+          return lhs.info.productId < rhs.info.productId
+        }
+        return lhs.info.product < rhs.info.product
+      }
+
+    let context = Unmanaged.passUnretained(self).toOpaque()
+    IOHIDManagerRegisterDeviceMatchingCallback(manager, deviceMatchingCallback, context)
+    IOHIDManagerRegisterDeviceRemovalCallback(manager, deviceRemovalCallback, context)
+    IOHIDManagerScheduleWithRunLoop(manager, currentRunLoop, CFRunLoopMode.defaultMode.rawValue)
+
+    return initialDevices
+  }
+
+  public func stop() {
+    guard let manager else {
+      return
+    }
+
+    IOHIDManagerRegisterDeviceMatchingCallback(manager, nil, nil)
+    IOHIDManagerRegisterDeviceRemovalCallback(manager, nil, nil)
+    if let runLoop {
+      IOHIDManagerUnscheduleFromRunLoop(manager, runLoop, CFRunLoopMode.defaultMode.rawValue)
+    }
+    IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+
+    self.manager = nil
+    self.runLoop = nil
+    self.onMatched = nil
+    self.onRemoved = nil
+  }
+
+  deinit {
+    stop()
+  }
+
+  fileprivate func handleMatched(_ device: IOHIDDevice) {
+    onMatched?(HIDDevice(device: device))
+  }
+
+  fileprivate func handleRemoved(_ device: IOHIDDevice) {
+    onRemoved?(HIDDevice(device: device))
+  }
+}
+
+private let deviceMatchingCallback: IOHIDDeviceCallback = { context, result, _, device in
+  guard let context, result == kIOReturnSuccess else {
+    return
+  }
+  let monitor = Unmanaged<HIDDeviceMonitor>.fromOpaque(context).takeUnretainedValue()
+  monitor.handleMatched(device)
+}
+
+private let deviceRemovalCallback: IOHIDDeviceCallback = { context, result, _, device in
+  guard let context, result == kIOReturnSuccess else {
+    return
+  }
+  let monitor = Unmanaged<HIDDeviceMonitor>.fromOpaque(context).takeUnretainedValue()
+  monitor.handleRemoved(device)
+}
+
 private func devicesFrom(manager: IOHIDManager) -> [IOHIDDevice] {
   guard let deviceSet = IOHIDManagerCopyDevices(manager) else {
     return []

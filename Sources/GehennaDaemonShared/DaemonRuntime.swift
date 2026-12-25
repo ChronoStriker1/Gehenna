@@ -927,6 +927,12 @@ final class SuppressedKeySet {
       active.contains(keyCode)
     }
   }
+
+  func clear() {
+    queue.sync {
+      active.removeAll()
+    }
+  }
 }
 
 final class KeyEventTap {
@@ -1311,6 +1317,52 @@ final class ActionDispatcher {
   }
 }
 
+struct DeviceConnectionEvent: Equatable {
+  let connected: Bool
+  let becameConnected: Bool
+  let becameDisconnected: Bool
+  let shouldReopenListeners: Bool
+  let shouldReleaseHeldKeys: Bool
+}
+
+struct DeviceConnectionTracker<ID: Hashable> {
+  private(set) var attachedIds: [ID] = []
+
+  var isConnected: Bool {
+    !attachedIds.isEmpty
+  }
+
+  mutating func deviceMatched(_ id: ID) -> DeviceConnectionEvent? {
+    if attachedIds.contains(id) {
+      return nil
+    }
+    let wasConnected = isConnected
+    attachedIds.append(id)
+    return DeviceConnectionEvent(
+      connected: true,
+      becameConnected: !wasConnected,
+      becameDisconnected: false,
+      shouldReopenListeners: true,
+      shouldReleaseHeldKeys: false
+    )
+  }
+
+  mutating func deviceRemoved(_ id: ID) -> DeviceConnectionEvent? {
+    guard let index = attachedIds.firstIndex(of: id) else {
+      return nil
+    }
+    attachedIds.remove(at: index)
+    let nowConnected = isConnected
+    return DeviceConnectionEvent(
+      connected: nowConnected,
+      becameConnected: false,
+      becameDisconnected: !nowConnected,
+      shouldReopenListeners: nowConnected,
+      shouldReleaseHeldKeys: true
+    )
+  }
+}
+
 func buildLookup(mapping: DeviceMapping) -> [InputKey: String] {
   var lookup: [InputKey: String] = [:]
   for (inputId, def) in mapping.inputs {
@@ -1336,15 +1388,18 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     }
   )
   let match = HIDMatch(vendorId: mapping.device.vendorId, productId: mapping.device.productId)
-  let devices = try HIDEnumerator().openDevices(match: match)
+  let deviceMonitor = HIDDeviceMonitor(match: match)
 
   var currentLayer = 1
   var layerHoldActive = false
   var layerUsedAsModifier = false
 
-  let deviceByInterface = classifyInterfaces(devices: devices)
   let usedInterfaces = Set(mapping.inputs.values.map { $0.hid.interface })
   var listeners: [AnyObject] = []
+  var activeDevices: [HIDDevice] = []
+  var connectionTracker = DeviceConnectionTracker<UInt>()
+  var inputListeners: [HIDInputListener] = []
+  var valueListeners: [HIDValueListener] = []
   var openedLightingDeviceKeys: Set<String> = []
   var previousKeys: [Int: Set<InputKey>] = [:]
   var previousModifiers: [Int: Set<HIDModifier>] = [:]
@@ -1395,7 +1450,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     let status = DaemonStatus(
       pid: Int(getpid()),
       deviceName: mapping.device.name,
-      connected: !devices.isEmpty,
+      connected: connectionTracker.isConnected,
       layer: currentLayer,
       layerModifier: layerHoldActive,
       profileName: profile?.name,
@@ -1408,11 +1463,6 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     statusPublisher.publish(status)
   }
 
-  if devices.isEmpty {
-    print("No HID devices found for vendorId=\(mapping.device.vendorId) productId=\(mapping.device.productId)")
-    publishStatus(lastEvent: "no devices found")
-    return
-  }
   if let server = startActiveAppServer(state: activeAppState, onUpdate: { newBundleId in
     performOnDaemonRunLoop {
       if newBundleId != lastBundleId {
@@ -1777,257 +1827,349 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     return "\(info.vendorId):\(info.productId):\(info.locationId):\(info.usagePage):\(info.usage):\(device.inputReportSize()):\(device.maxReportSize(for: .feature)):\(featureIds)"
   }
 
-  for interfaceIndex in usedInterfaces.sorted() {
-    guard let device = deviceByInterface[interfaceIndex] else {
-      print("Mapping references interface \(interfaceIndex), but no matching HID interface was classified.")
-      continue
+  func stopDeviceListeners() {
+    for listener in inputListeners {
+      listener.stop()
+    }
+    for listener in valueListeners {
+      listener.stop()
+    }
+    inputListeners.removeAll()
+    valueListeners.removeAll()
+    lightingListeners.removeAll()
+    openedLightingDeviceKeys.removeAll()
+    activeLightingListenerIndex = 0
+    previousKeys.removeAll()
+    previousModifiers.removeAll()
+    suppressedKeys.clear()
+    layerHoldTimer?.cancel()
+    layerHoldTimer = nil
+    layerHoldActive = false
+    layerUsedAsModifier = false
+    layerPopupTriggered = false
+    keymapPopupVisible = false
+  }
+
+  func applyConfiguredLighting() {
+    if config.enableLighting, let brightness = config.lightingBrightness {
+      let request = TartarusProLightingProtocol.brightnessReport(value: brightness)
+      writeLightingReport(request, eventName: "brightness=\(brightness)")
     }
 
-    let hasAxis = mapping.inputs.values.contains {
-      $0.hid.interface == interfaceIndex && $0.kind == .axis
+    if config.enableLighting, let staticColor = config.lightingStaticColor {
+      let request = TartarusProLightingProtocol.staticEffectReport(color: staticColor)
+      writeLightingReport(
+        request,
+        eventName: "startup static=\(String(format: "%02X%02X%02X", staticColor.r, staticColor.g, staticColor.b))"
+      )
     }
 
-    let hasKeys = mapping.inputs.values.contains {
-      $0.hid.interface == interfaceIndex && $0.kind == .button && $0.hid.usagePage == 7
+    if config.enableLighting, let effect = config.lightingEffect {
+      let payload = lightingEffectPayload(
+        effect: effect,
+        color1: config.lightingEffectColor1,
+        color2: config.lightingEffectColor2,
+        speed: config.lightingEffectSpeed.map { Int($0) }
+      )
+      writeLightingReport(
+        payload.packet,
+        eventName: "startup effect=\(effect.rawValue) color1=\(payload.color1Hex) color2=\(payload.color2Hex) speed=\(payload.speed)"
+      )
     }
 
-    if hasAxis {
-      let listener = HIDValueListener(device: device)
-      try startWithFallback { options in
-        try listener.start(handler: { event in
-          let key = InputKey(
-            interface: interfaceIndex,
-            usagePage: event.usagePage,
-            usage: event.usage,
-            modifiers: []
-          )
+    if config.enableLighting {
+      applyLayerLighting(currentLayer)
+    }
+  }
 
-          guard let inputId = lookup[key] else {
-            return
-          }
+  func attachListeners(for devices: [HIDDevice]) throws -> Int {
+    let deviceByInterface = classifyInterfaces(devices: devices)
+    var startedCount = 0
 
-          if event.intValue != 0 {
-            emit(InputEvent(
-              inputId: inputId,
-              state: "axis",
-              value: event.intValue,
-              layer: effectiveLayer(),
-              layerModifier: layerHoldActive
-            ))
-            if enableOutput {
-              handleAxisAction(inputId: inputId, value: event.intValue)
-            }
-          }
-        }, openOptions: options)
+    for interfaceIndex in usedInterfaces.sorted() {
+      guard let device = deviceByInterface[interfaceIndex] else {
+        print("Mapping references interface \(interfaceIndex), but no matching HID interface was classified.")
+        continue
       }
-      listeners.append(listener)
-    }
 
-    if hasKeys {
-      let listener = HIDInputListener(device: device)
-      try startWithFallback { options in
-        try listener.start(handler: { report in
-          guard let decoded = HIDKeyboardReportDecoder.decode(report: report.bytes) else {
-            return
-          }
+      let hasAxis = mapping.inputs.values.contains {
+        $0.hid.interface == interfaceIndex && $0.kind == .axis
+      }
 
-          let modifiers = Set(HIDModifierSet.toModifiers(decoded.modifiers))
-          let filteredModifiers = normalizedModifiers(modifiers.filter { $0 != .leftAlt })
-          let keys = decoded.keys
+      let hasKeys = mapping.inputs.values.contains {
+        $0.hid.interface == interfaceIndex && $0.kind == .button && $0.hid.usagePage == 7
+      }
 
-          if interfaceIndex == 0 {
-            let previous = previousModifiers[interfaceIndex] ?? Set()
-            let hasLayerNow = modifiers.contains(.leftAlt)
-            let hadLayer = previous.contains(.leftAlt)
+      if hasAxis {
+        let listener = HIDValueListener(device: device)
+        try startWithFallback { options in
+          try listener.start(handler: { event in
+            let key = InputKey(
+              interface: interfaceIndex,
+              usagePage: event.usagePage,
+              usage: event.usage,
+              modifiers: []
+            )
 
-            if hasLayerNow && !hadLayer {
-              layerHoldActive = true
-              layerUsedAsModifier = false
-              layerPopupTriggered = false
-              layerHoldTimer?.cancel()
-              let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-              timer.schedule(deadline: .now() + 5.0)
-              timer.setEventHandler {
-                if layerHoldActive && !layerPopupTriggered {
-                  layerPopupTriggered = true
-                  keymapPopupVisible = true
-                  keymapPopupToken += 1
-                  publishStatus(lastEvent: "keymap popup")
+            guard let inputId = lookup[key] else {
+              return
+            }
+
+            if event.intValue != 0 {
+              emit(InputEvent(
+                inputId: inputId,
+                state: "axis",
+                value: event.intValue,
+                layer: effectiveLayer(),
+                layerModifier: layerHoldActive
+              ))
+              if enableOutput {
+                handleAxisAction(inputId: inputId, value: event.intValue)
+              }
+            }
+          }, openOptions: options)
+        }
+        valueListeners.append(listener)
+        startedCount += 1
+      }
+
+      if hasKeys {
+        let listener = HIDInputListener(device: device)
+        try startWithFallback { options in
+          try listener.start(handler: { report in
+            guard let decoded = HIDKeyboardReportDecoder.decode(report: report.bytes) else {
+              return
+            }
+
+            let modifiers = Set(HIDModifierSet.toModifiers(decoded.modifiers))
+            let filteredModifiers = normalizedModifiers(modifiers.filter { $0 != .leftAlt })
+            let keys = decoded.keys
+
+            if interfaceIndex == 0 {
+              let previous = previousModifiers[interfaceIndex] ?? Set()
+              let hasLayerNow = modifiers.contains(.leftAlt)
+              let hadLayer = previous.contains(.leftAlt)
+
+              if hasLayerNow && !hadLayer {
+                layerHoldActive = true
+                layerUsedAsModifier = false
+                layerPopupTriggered = false
+                layerHoldTimer?.cancel()
+                let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+                timer.schedule(deadline: .now() + 5.0)
+                timer.setEventHandler {
+                  if layerHoldActive && !layerPopupTriggered {
+                    layerPopupTriggered = true
+                    keymapPopupVisible = true
+                    keymapPopupToken += 1
+                    publishStatus(lastEvent: "keymap popup")
+                  }
+                }
+                layerHoldTimer = timer
+                timer.resume()
+                if config.logInputEvents {
+                  print("[layer] hold start")
+                }
+              } else if !hasLayerNow && hadLayer {
+                layerHoldActive = false
+                layerHoldTimer?.cancel()
+                layerHoldTimer = nil
+                if !layerPopupTriggered {
+                  toggleLayerIfNeeded()
+                }
+                keymapPopupVisible = false
+                if layerPopupTriggered {
+                  publishStatus(lastEvent: "keymap popup dismissed")
+                }
+                layerUsedAsModifier = false
+                if config.logInputEvents {
+                  print("[layer] hold end")
                 }
               }
-              layerHoldTimer = timer
-              timer.resume()
-              if config.logInputEvents {
-                print("[layer] hold start")
-              }
-            } else if !hasLayerNow && hadLayer {
-              layerHoldActive = false
-              layerHoldTimer?.cancel()
-              layerHoldTimer = nil
-              if !layerPopupTriggered {
-                toggleLayerIfNeeded()
-              }
-              keymapPopupVisible = false
-              if layerPopupTriggered {
-                publishStatus(lastEvent: "keymap popup dismissed")
-              }
-              layerUsedAsModifier = false
-              if config.logInputEvents {
-                print("[layer] hold end")
-              }
+
+              previousModifiers[interfaceIndex] = modifiers
             }
 
-            previousModifiers[interfaceIndex] = modifiers
-          }
-
-          let currentSet: Set<InputKey> = Set(keys.map { key in
-            InputKey(
-              interface: interfaceIndex,
-              usagePage: 7,
-              usage: Int(key),
-              modifiers: filteredModifiers
-            )
-          })
-
-          let previous = previousKeys[interfaceIndex] ?? Set()
-          let pressed = currentSet.subtracting(previous)
-          let released = previous.subtracting(currentSet)
-          previousKeys[interfaceIndex] = currentSet
-
-          if layerHoldActive, !pressed.isEmpty {
-            layerUsedAsModifier = true
-          }
-
-          func recordSuppression(_ key: InputKey) {
-            suppressor.record(key)
-            if !key.modifiers.isEmpty {
-              let unmodified = InputKey(
-                interface: key.interface,
-                usagePage: key.usagePage,
-                usage: key.usage,
-                modifiers: []
+            let currentSet: Set<InputKey> = Set(keys.map { key in
+              InputKey(
+                interface: interfaceIndex,
+                usagePage: 7,
+                usage: Int(key),
+                modifiers: filteredModifiers
               )
-              suppressor.record(unmodified)
-            }
-            if let keyCode = HIDKeyMap.keyCode(forUsage: key.usage) {
-              suppressor.recordKeyCode(CGKeyCode(keyCode))
-            }
-          }
+            })
 
-          for key in pressed {
-            if let inputId = lookup[key] {
-              if let keyCode = HIDKeyMap.keyCode(forUsage: key.usage), config.suppressMapped {
-                suppressedKeys.add(CGKeyCode(keyCode))
-              }
-              let event = InputEvent(
-                inputId: inputId,
-                state: "pressed",
-                value: nil,
-                layer: effectiveLayer(),
-                layerModifier: layerHoldActive
-              )
-              emit(event)
-              if enableOutput {
-                recordSuppression(key)
-              }
-              handleAction(inputId: inputId, state: "pressed")
-            }
-          }
+            let previous = previousKeys[interfaceIndex] ?? Set()
+            let pressed = currentSet.subtracting(previous)
+            let released = previous.subtracting(currentSet)
+            previousKeys[interfaceIndex] = currentSet
 
-          for key in released {
-            if let inputId = lookup[key] {
-              if let keyCode = HIDKeyMap.keyCode(forUsage: key.usage), config.suppressMapped {
-                suppressedKeys.remove(CGKeyCode(keyCode))
-              }
-              let event = InputEvent(
-                inputId: inputId,
-                state: "released",
-                value: nil,
-                layer: effectiveLayer(),
-                layerModifier: layerHoldActive
-              )
-              emit(event)
-              if enableOutput {
-                recordSuppression(key)
-              }
-              handleAction(inputId: inputId, state: "released")
+            if layerHoldActive, !pressed.isEmpty {
+              layerUsedAsModifier = true
             }
-          }
-        }, openOptions: options)
+
+            func recordSuppression(_ key: InputKey) {
+              suppressor.record(key)
+              if !key.modifiers.isEmpty {
+                let unmodified = InputKey(
+                  interface: key.interface,
+                  usagePage: key.usagePage,
+                  usage: key.usage,
+                  modifiers: []
+                )
+                suppressor.record(unmodified)
+              }
+              if let keyCode = HIDKeyMap.keyCode(forUsage: key.usage) {
+                suppressor.recordKeyCode(CGKeyCode(keyCode))
+              }
+            }
+
+            for key in pressed {
+              if let inputId = lookup[key] {
+                if let keyCode = HIDKeyMap.keyCode(forUsage: key.usage), config.suppressMapped {
+                  suppressedKeys.add(CGKeyCode(keyCode))
+                }
+                let event = InputEvent(
+                  inputId: inputId,
+                  state: "pressed",
+                  value: nil,
+                  layer: effectiveLayer(),
+                  layerModifier: layerHoldActive
+                )
+                emit(event)
+                if enableOutput {
+                  recordSuppression(key)
+                }
+                handleAction(inputId: inputId, state: "pressed")
+              }
+            }
+
+            for key in released {
+              if let inputId = lookup[key] {
+                if let keyCode = HIDKeyMap.keyCode(forUsage: key.usage), config.suppressMapped {
+                  suppressedKeys.remove(CGKeyCode(keyCode))
+                }
+                let event = InputEvent(
+                  inputId: inputId,
+                  state: "released",
+                  value: nil,
+                  layer: effectiveLayer(),
+                  layerModifier: layerHoldActive
+                )
+                emit(event)
+                if enableOutput {
+                  recordSuppression(key)
+                }
+                handleAction(inputId: inputId, state: "released")
+              }
+            }
+          }, openOptions: options)
+        }
+        let featureIds = device.reportIDs(for: .feature)
+        if !featureIds.isEmpty {
+          lightingListeners.append(listener)
+          openedLightingDeviceKeys.insert(lightingDeviceKey(device))
+        }
+        inputListeners.append(listener)
+        startedCount += 1
       }
-      let featureIds = device.reportIDs(for: .feature)
-      if !featureIds.isEmpty {
-        lightingListeners.append(listener)
-        openedLightingDeviceKeys.insert(lightingDeviceKey(device))
-      }
-      listeners.append(listener)
     }
+
+    if config.enableLighting && lightingListeners.isEmpty {
+      for device in devices {
+        let deviceKey = lightingDeviceKey(device)
+        guard !openedLightingDeviceKeys.contains(deviceKey) else {
+          continue
+        }
+        let featureIds = device.reportIDs(for: .feature)
+        let maxFeatureSize = device.maxReportSize(for: .feature)
+        guard !featureIds.isEmpty || maxFeatureSize > 0 else {
+          continue
+        }
+
+        let listener = HIDInputListener(device: device)
+        do {
+          try startWithFallback { options in
+            try listener.start(handler: { _ in }, openOptions: options)
+          }
+          lightingListeners.append(listener)
+          inputListeners.append(listener)
+          openedLightingDeviceKeys.insert(deviceKey)
+          startedCount += 1
+          if config.logInputEvents {
+            let info = device.info
+            print("[lighting] opened dedicated listener vendor=\(info.vendorId) product=\(info.productId) location=\(info.locationId) usagePage=\(info.usagePage) usage=\(info.usage) featureIds=\(featureIds)")
+          }
+        } catch {
+          if config.logInputEvents {
+            let info = device.info
+            print("[lighting] failed to open dedicated listener vendor=\(info.vendorId) product=\(info.productId) location=\(info.locationId) usagePage=\(info.usagePage) usage=\(info.usage): \(error.localizedDescription)")
+          }
+        }
+      }
+    }
+
+    applyConfiguredLighting()
+    return startedCount
   }
 
-  if config.enableLighting && lightingListeners.isEmpty {
-    for device in devices {
-      let deviceKey = lightingDeviceKey(device)
-      guard !openedLightingDeviceKeys.contains(deviceKey) else {
-        continue
+  let initialDevices = try deviceMonitor.start(
+    onMatched: { device in
+      guard let event = connectionTracker.deviceMatched(device.runtimeIdentifier) else {
+        return
       }
-      let featureIds = device.reportIDs(for: .feature)
-      let maxFeatureSize = device.maxReportSize(for: .feature)
-      guard !featureIds.isEmpty || maxFeatureSize > 0 else {
-        continue
-      }
-
-      let listener = HIDInputListener(device: device)
+      activeDevices.append(device)
+      stopDeviceListeners()
       do {
-        try startWithFallback { options in
-          try listener.start(handler: { _ in }, openOptions: options)
-        }
-        lightingListeners.append(listener)
-        listeners.append(listener)
-        openedLightingDeviceKeys.insert(deviceKey)
-        if config.logInputEvents {
-          let info = device.info
-          print("[lighting] opened dedicated listener vendor=\(info.vendorId) product=\(info.productId) location=\(info.locationId) usagePage=\(info.usagePage) usage=\(info.usage) featureIds=\(featureIds)")
-        }
+        _ = try attachListeners(for: activeDevices)
       } catch {
-        if config.logInputEvents {
-          let info = device.info
-          print("[lighting] failed to open dedicated listener vendor=\(info.vendorId) product=\(info.productId) location=\(info.locationId) usagePage=\(info.usagePage) usage=\(info.usage): \(error.localizedDescription)")
+        print("[hid] failed to reopen listeners on device connect: \(error.localizedDescription)")
+      }
+      if event.becameConnected {
+        print("[hid] device connected")
+      }
+      publishStatus(lastEvent: event.becameConnected ? "device connected" : "interface connected")
+    },
+    onRemoved: { device in
+      guard let event = connectionTracker.deviceRemoved(device.runtimeIdentifier) else {
+        return
+      }
+      activeDevices.removeAll { $0.isSameDevice(as: device) }
+      if event.shouldReleaseHeldKeys {
+        dispatcher.releaseAll()
+      }
+      stopDeviceListeners()
+      if event.shouldReopenListeners {
+        do {
+          _ = try attachListeners(for: activeDevices)
+        } catch {
+          print("[hid] failed to reopen remaining listeners after disconnect: \(error.localizedDescription)")
         }
       }
+      if event.becameDisconnected {
+        print("[hid] device disconnected")
+      }
+      publishStatus(lastEvent: event.becameDisconnected ? "device disconnected" : "interface disconnected")
     }
+  )
+
+  if initialDevices.isEmpty {
+    deviceMonitor.stop()
+    print("No HID devices found for vendorId=\(mapping.device.vendorId) productId=\(mapping.device.productId)")
+    publishStatus(lastEvent: "no devices found")
+    return
   }
 
-  if config.enableLighting, let brightness = config.lightingBrightness {
-    let request = TartarusProLightingProtocol.brightnessReport(value: brightness)
-    writeLightingReport(request, eventName: "brightness=\(brightness)")
+  for device in initialDevices {
+    _ = connectionTracker.deviceMatched(device.runtimeIdentifier)
+    activeDevices.append(device)
   }
 
-  if config.enableLighting, let staticColor = config.lightingStaticColor {
-    let request = TartarusProLightingProtocol.staticEffectReport(color: staticColor)
-    writeLightingReport(
-      request,
-      eventName: "startup static=\(String(format: "%02X%02X%02X", staticColor.r, staticColor.g, staticColor.b))"
-    )
-  }
+  let startedDeviceListeners = try attachListeners(for: activeDevices)
 
-  if config.enableLighting, let effect = config.lightingEffect {
-    let payload = lightingEffectPayload(
-      effect: effect,
-      color1: config.lightingEffectColor1,
-      color2: config.lightingEffectColor2,
-      speed: config.lightingEffectSpeed.map { Int($0) }
-    )
-    writeLightingReport(
-      payload.packet,
-      eventName: "startup effect=\(effect.rawValue) color1=\(payload.color1Hex) color2=\(payload.color2Hex) speed=\(payload.speed)"
-    )
-  }
-
-  if config.enableLighting {
-    applyLayerLighting(currentLayer)
-  }
-
-  if listeners.isEmpty {
+  if startedDeviceListeners == 0 {
+    stopDeviceListeners()
+    deviceMonitor.stop()
     print("No listeners started. Check mapping inputs.")
     publishStatus(lastEvent: "no listeners started")
     return
@@ -2036,6 +2178,8 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   let stopDaemon: () -> Void = {
     performOnDaemonRunLoop {
       dispatcher.releaseAll()
+      stopDeviceListeners()
+      deviceMonitor.stop()
       eventTap?.stop()
       CFRunLoopStop(daemonRunLoop)
     }
