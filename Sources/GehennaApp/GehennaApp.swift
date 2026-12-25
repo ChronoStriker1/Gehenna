@@ -512,37 +512,14 @@ final class DaemonController: ObservableObject {
     }
   }
 
-  private func statusSocketPath() -> String {
-    GehennaDaemonShared.statusSocketPath()
-  }
-
   private func startStatusSocket() {
-    guard statusReader == nil else { return }
-    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-    guard fd >= 0 else { return }
-
-    var addr = sockaddr_un()
-    addr.sun_family = sa_family_t(AF_UNIX)
-    let path = statusSocketPath()
-    let pathBytes = Array(path.utf8CString)
-    let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
-    let copyLen = min(pathBytes.count, maxLen)
-    _ = withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-      ptr.withMemoryRebound(to: CChar.self, capacity: copyLen) { buf in
-        pathBytes.withUnsafeBytes { bytes in
-          memcpy(buf, bytes.baseAddress, copyLen)
-        }
-      }
+    guard statusReader == nil,
+          let fd = try? connectDaemonSocket(path: statusSocketPath()) else {
+      return
     }
 
-    let connectResult = withUnsafePointer(to: &addr) { ptr in
-      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
-        Darwin.connect(fd, saPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-      }
-    }
     var pidLength = socklen_t(MemoryLayout<pid_t>.size)
-    guard connectResult == 0,
-          getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &daemonPID, &pidLength) == 0 else {
+    guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &daemonPID, &pidLength) == 0 else {
       close(fd)
       return
     }
@@ -639,40 +616,14 @@ final class DaemonController: ObservableObject {
     sendActiveBundleId(bundleId)
   }
 
-  private func activeAppSocketPath() -> String {
-    GehennaDaemonShared.activeAppSocketPath()
-  }
-
   private func sendActiveBundleId(_ bundleId: String) {
-    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-    guard fd >= 0 else {
+    let fd: Int32
+    do {
+      fd = try connectDaemonSocket(path: activeAppSocketPath())
+    } catch DaemonSocketError.socketCreationFailed {
       publish(\.activeAppStatus, "Active app socket failed.")
       return
-    }
-    var one: Int32 = 1
-    _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-
-    var addr = sockaddr_un()
-    addr.sun_family = sa_family_t(AF_UNIX)
-    let path = activeAppSocketPath()
-    let pathBytes = Array(path.utf8CString)
-    let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
-    let copyLen = min(pathBytes.count, maxLen)
-    _ = withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-      ptr.withMemoryRebound(to: CChar.self, capacity: copyLen) { buf in
-        pathBytes.withUnsafeBytes { bytes in
-          memcpy(buf, bytes.baseAddress, copyLen)
-        }
-      }
-    }
-
-    let connectResult = withUnsafePointer(to: &addr) { ptr in
-      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
-        Darwin.connect(fd, saPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-      }
-    }
-    guard connectResult == 0 else {
-      close(fd)
+    } catch {
       publish(\.activeAppStatus, "Daemon not running.")
       return
     }
@@ -795,70 +746,20 @@ final class DaemonController: ObservableObject {
     )
   }
 
-  private func controlSocketPath() -> String {
-    GehennaDaemonShared.controlSocketPath()
-  }
-
   private func sendLightingControl(request: DaemonControlRequest, successPrefix: String) {
-    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-    guard fd >= 0 else {
+    let response: DaemonControlResponse
+    do {
+      response = try sendDaemonControl(request)
+    } catch DaemonSocketError.socketCreationFailed {
       lightingDiagnostics = "Lighting control socket creation failed."
       return
-    }
-    defer {
-      close(fd)
-    }
-
-    var one: Int32 = 1
-    _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-
-    var addr = sockaddr_un()
-    addr.sun_family = sa_family_t(AF_UNIX)
-    let path = controlSocketPath()
-    let pathBytes = Array(path.utf8CString)
-    let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
-    let copyLen = min(pathBytes.count, maxLen)
-    _ = withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-      ptr.withMemoryRebound(to: CChar.self, capacity: copyLen) { buf in
-        pathBytes.withUnsafeBytes { bytes in
-          memcpy(buf, bytes.baseAddress, copyLen)
-        }
-      }
-    }
-
-    let connectResult = withUnsafePointer(to: &addr) { ptr in
-      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
-        Darwin.connect(fd, saPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-      }
-    }
-    guard connectResult == 0 else {
+    } catch DaemonSocketError.connectFailed {
       lightingDiagnostics = "Daemon lighting socket unavailable."
       return
-    }
-
-    guard let payload = try? JSONEncoder().encode(request) else {
+    } catch DaemonSocketError.encodeFailed {
       lightingDiagnostics = "Failed to encode lighting request."
       return
-    }
-    _ = payload.withUnsafeBytes { ptr in
-      write(fd, ptr.baseAddress, payload.count)
-    }
-    shutdown(fd, SHUT_WR)
-
-    var data = Data()
-    var buffer = [UInt8](repeating: 0, count: 4096)
-    while true {
-      let count = read(fd, &buffer, buffer.count)
-      if count > 0 {
-        data.append(buffer, count: count)
-      } else if count < 0 && errno == EINTR {
-        continue
-      } else {
-        break
-      }
-    }
-
-    guard let response = try? JSONDecoder().decode(DaemonControlResponse.self, from: data) else {
+    } catch {
       lightingDiagnostics = "Lighting response decode failed."
       return
     }

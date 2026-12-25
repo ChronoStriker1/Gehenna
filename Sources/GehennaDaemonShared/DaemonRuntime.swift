@@ -674,6 +674,81 @@ public func controlSocketPath(
   return "/var/tmp/gehenna-control-\(uid).sock"
 }
 
+public enum DaemonSocketError: Error {
+  case socketCreationFailed
+  case connectFailed
+  case encodeFailed
+  case decodeFailed
+}
+
+public func connectDaemonSocket(path: String) throws -> Int32 {
+  let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+  guard fd >= 0 else {
+    throw DaemonSocketError.socketCreationFailed
+  }
+
+  var one: Int32 = 1
+  _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+
+  var addr = sockaddr_un()
+  addr.sun_family = sa_family_t(AF_UNIX)
+  let pathBytes = Array(path.utf8CString)
+  let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
+  let copyLen = min(pathBytes.count, maxLen)
+  _ = withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+    ptr.withMemoryRebound(to: CChar.self, capacity: copyLen) { buf in
+      pathBytes.withUnsafeBytes { bytes in
+        memcpy(buf, bytes.baseAddress, copyLen)
+      }
+    }
+  }
+
+  let connectResult = withUnsafePointer(to: &addr) { ptr in
+    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+      Darwin.connect(fd, saPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+    }
+  }
+  guard connectResult == 0 else {
+    close(fd)
+    throw DaemonSocketError.connectFailed
+  }
+
+  return fd
+}
+
+public func sendDaemonControl(_ request: DaemonControlRequest) throws -> DaemonControlResponse {
+  let fd = try connectDaemonSocket(path: controlSocketPath())
+  defer {
+    close(fd)
+  }
+
+  guard let payload = try? JSONEncoder().encode(request) else {
+    throw DaemonSocketError.encodeFailed
+  }
+  _ = payload.withUnsafeBytes { ptr in
+    write(fd, ptr.baseAddress, payload.count)
+  }
+  shutdown(fd, SHUT_WR)
+
+  var data = Data()
+  var buffer = [UInt8](repeating: 0, count: 4096)
+  while true {
+    let count = read(fd, &buffer, buffer.count)
+    if count > 0 {
+      data.append(buffer, count: count)
+    } else if count < 0 && errno == EINTR {
+      continue
+    } else {
+      break
+    }
+  }
+
+  guard let response = try? JSONDecoder().decode(DaemonControlResponse.self, from: data) else {
+    throw DaemonSocketError.decodeFailed
+  }
+  return response
+}
+
 func startControlServer(
   handler: @escaping (DaemonControlRequest) -> DaemonControlResponse
 ) -> DispatchSourceRead? {

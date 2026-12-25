@@ -4,20 +4,18 @@ import GehennaDaemonShared
 import GehennaHID
 import Darwin
 
-typealias CommonFilter = HIDFilter
-
 struct ListOptions {
-  var filter = CommonFilter()
+  var filter = HIDFilter()
   var jsonOutput = false
 }
 
 struct DescribeOptions {
-  var filter = CommonFilter()
+  var filter = HIDFilter()
   var index: Int?
 }
 
 struct ListenOptions {
-  var filter = CommonFilter()
+  var filter = HIDFilter()
   var index: Int?
   var duration: TimeInterval?
   var mode: ListenMode = .reports
@@ -26,12 +24,12 @@ struct ListenOptions {
 }
 
 struct ReportsOptions {
-  var filter = CommonFilter()
+  var filter = HIDFilter()
   var index: Int?
 }
 
 struct ReportGetOptions {
-  var filter = CommonFilter()
+  var filter = HIDFilter()
   var index: Int?
   var type: HIDReportTypeKind = .feature
   var reportId: Int?
@@ -40,7 +38,7 @@ struct ReportGetOptions {
 }
 
 struct ReportSetOptions {
-  var filter = CommonFilter()
+  var filter = HIDFilter()
   var index: Int?
   var type: HIDReportTypeKind = .feature
   var reportId: Int?
@@ -49,7 +47,7 @@ struct ReportSetOptions {
 }
 
 struct LightingProbeOptions {
-  var filter = CommonFilter(vendorId: 0x1532, productId: nil, usagePage: nil, usage: nil)
+  var filter = HIDFilter(vendorId: 0x1532)
   var index: Int?
   var length: Int = 90
   var seize = false
@@ -57,7 +55,7 @@ struct LightingProbeOptions {
 }
 
 struct LightingOptions {
-  var filter = CommonFilter(vendorId: 0x1532, productId: nil, usagePage: nil, usage: nil)
+  var filter = HIDFilter(vendorId: 0x1532)
   var index: Int?
   var staticColor: TartarusProLightingColor?
   var brightness: UInt8?
@@ -173,45 +171,7 @@ func parseHexBytes(_ value: String) -> [UInt8]? {
   return bytes
 }
 
-func daemonControlSocketPath() -> String {
-  controlSocketPath()
-}
-
 func sendLightingControlToDaemon(_ options: LightingOptions) -> DaemonControlResponse? {
-  let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-  guard fd >= 0 else {
-    return nil
-  }
-  defer {
-    close(fd)
-  }
-
-  var one: Int32 = 1
-  _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-
-  var addr = sockaddr_un()
-  addr.sun_family = sa_family_t(AF_UNIX)
-  let path = daemonControlSocketPath()
-  let pathBytes = Array(path.utf8CString)
-  let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
-  let copyLen = min(pathBytes.count, maxLen)
-  _ = withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-    ptr.withMemoryRebound(to: CChar.self, capacity: copyLen) { buf in
-      pathBytes.withUnsafeBytes { bytes in
-        memcpy(buf, bytes.baseAddress, copyLen)
-      }
-    }
-  }
-
-  let connectResult = withUnsafePointer(to: &addr) { ptr in
-    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
-      Darwin.connect(fd, saPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-    }
-  }
-  guard connectResult == 0 else {
-    return nil
-  }
-
   let request = DaemonControlRequest(
     command: "lighting",
     staticColorHex: options.staticColor.map { String(format: "%02X%02X%02X", $0.r, $0.g, $0.b) },
@@ -223,33 +183,10 @@ func sendLightingControlToDaemon(_ options: LightingOptions) -> DaemonControlRes
     effectSpeed: options.effectSpeed.map { Int($0) },
     readback: options.readback
   )
-
-  guard let payload = try? JSONEncoder().encode(request) else {
-    return nil
-  }
-  _ = payload.withUnsafeBytes { ptr in
-    write(fd, ptr.baseAddress, payload.count)
-  }
-  shutdown(fd, SHUT_WR)
-
-  var data = Data()
-  var buffer = [UInt8](repeating: 0, count: 4096)
-  while true {
-    let count = read(fd, &buffer, buffer.count)
-    if count > 0 {
-      data.append(buffer, count: count)
-    } else {
-      break
-    }
-  }
-
-  guard !data.isEmpty else {
-    return nil
-  }
-  return try? JSONDecoder().decode(DaemonControlResponse.self, from: data)
+  return try? sendDaemonControl(request)
 }
 
-func parseCommon(args: [String], indexStart: Int, filter: inout CommonFilter) -> (Int, String?) {
+func parseCommon(args: [String], indexStart: Int, filter: inout HIDFilter) -> (Int, String?) {
   filter.parseArguments(args, from: indexStart)
 }
 
@@ -687,23 +624,6 @@ func hex(_ value: Int, width: Int = 4) -> String {
   String(format: "0x%0*X", width, value)
 }
 
-func decodeModifiers(_ value: UInt8) -> [String] {
-  var result: [String] = []
-  if value & 0x01 != 0 { result.append("L-Ctrl") }
-  if value & 0x02 != 0 { result.append("L-Shift") }
-  if value & 0x04 != 0 { result.append("L-Alt") }
-  if value & 0x08 != 0 { result.append("L-GUI") }
-  if value & 0x10 != 0 { result.append("R-Ctrl") }
-  if value & 0x20 != 0 { result.append("R-Shift") }
-  if value & 0x40 != 0 { result.append("R-Alt") }
-  if value & 0x80 != 0 { result.append("R-GUI") }
-  return result
-}
-
-func keyName(for usage: UInt8) -> String {
-  HIDKeyMap.keyName(forUsage: usage)
-}
-
 func usageName(usagePage: Int, usage: Int) -> String {
   switch usagePage {
   case 0x01:
@@ -722,7 +642,7 @@ func usageName(usagePage: Int, usage: Int) -> String {
       return "GenericDesktop(0x\(String(format: "%02X", usage)))"
     }
   case 0x07:
-    return keyName(for: UInt8(truncatingIfNeeded: usage))
+    return HIDKeyMap.keyName(forUsage: UInt8(truncatingIfNeeded: usage))
   case 0x09:
     return "Button \(usage)"
   case 0x0C:
@@ -743,12 +663,12 @@ func usageName(usagePage: Int, usage: Int) -> String {
 }
 
 func decodeKeyboardReport(_ report: HIDInputReport) -> String {
-  guard report.bytes.count >= 3 else {
+  guard let decoded = HIDKeyboardReportDecoder.decode(report: report.bytes) else {
     return "Short report (\(report.bytes.count) bytes)"
   }
 
-  let modifiers = decodeModifiers(report.bytes[0])
-  let keys = report.bytes.dropFirst(2).filter { $0 != 0 }.map { keyName(for: $0) }
+  let modifiers = HIDModifierSet.toModifiers(decoded.modifiers).map(\.rawValue)
+  let keys = decoded.keys.map { HIDKeyMap.keyName(forUsage: $0) }
 
   if modifiers.isEmpty, keys.isEmpty {
     return "No keys"
@@ -792,15 +712,6 @@ func renderJSON(_ devices: [HIDDeviceInfo]) {
   }
 }
 
-func matchFrom(filter: CommonFilter) -> HIDMatch {
-  HIDMatch(
-    vendorId: filter.vendorId,
-    productId: filter.productId,
-    usagePage: filter.usagePage,
-    usage: filter.usage
-  )
-}
-
 func selectDevice(from devices: [HIDDevice], index: Int?) -> HIDDevice? {
   if devices.isEmpty {
     print("No HID devices matched the filter.")
@@ -842,223 +753,193 @@ func describeDevice(_ device: HIDDevice, index: Int) {
   }
 }
 
-func runList(_ options: ListOptions) -> Int32 {
-  do {
-    let devices = try HIDEnumerator().listDevices(match: matchFrom(filter: options.filter))
-    if options.jsonOutput {
-      renderJSON(devices)
-    } else {
-      renderTable(devices)
-    }
-    return 0
-  } catch {
-    print("Error: \(error.localizedDescription)")
-    return 2
+func runList(_ options: ListOptions) throws -> Int32 {
+  let devices = try HIDEnumerator().listDevices(match: options.filter.match)
+  if options.jsonOutput {
+    renderJSON(devices)
+  } else {
+    renderTable(devices)
   }
+  return 0
 }
 
-func runDescribe(_ options: DescribeOptions) -> Int32 {
-  do {
-    let devices = try HIDEnumerator().openDevices(match: matchFrom(filter: options.filter))
-    if let index = options.index {
-      guard index >= 0, index < devices.count else {
-        print("Invalid index \(index). Available range: 0..\(max(devices.count - 1, 0))")
-        return 2
-      }
-      describeDevice(devices[index], index: index)
-      return 0
-    }
-
-    if devices.isEmpty {
-      print("No HID devices matched the filter.")
-      return 1
-    }
-
-    for (idx, device) in devices.enumerated() {
-      describeDevice(device, index: idx)
-    }
-
-    return 0
-  } catch {
-    print("Error: \(error.localizedDescription)")
-    return 2
-  }
-}
-
-func runListen(_ options: ListenOptions) -> Int32 {
-  do {
-    let devices = try HIDEnumerator().openDevices(match: matchFrom(filter: options.filter))
-    guard let device = selectDevice(from: devices, index: options.index) else {
+func runDescribe(_ options: DescribeOptions) throws -> Int32 {
+  let devices = try HIDEnumerator().openDevices(match: options.filter.match)
+  if let index = options.index {
+    guard index >= 0, index < devices.count else {
+      print("Invalid index \(index). Available range: 0..\(max(devices.count - 1, 0))")
       return 2
     }
+    describeDevice(devices[index], index: index)
+    return 0
+  }
 
-    let info = device.info
-    print("Listening on \(hex(info.vendorId)):\(hex(info.productId)) \(info.product) [\(info.manufacturer)]")
-    print("Press buttons or move controls. Ctrl+C to stop.")
+  if devices.isEmpty {
+    print("No HID devices matched the filter.")
+    return 1
+  }
 
-    let stopHandler: () -> Void
-    let openOptions = options.seize
-      ? IOOptionBits(kIOHIDOptionsTypeSeizeDevice)
-      : IOOptionBits(kIOHIDOptionsTypeNone)
+  for (idx, device) in devices.enumerated() {
+    describeDevice(device, index: idx)
+  }
 
-    switch options.mode {
-    case .reports:
-      let listener = HIDInputListener(device: device)
-      try listener.start(
-        handler: { report in
-          let bytes = report.bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
-          if options.decode {
-            let decoded = decodeKeyboardReport(report)
-            print("[reportId=\(report.reportId) len=\(report.bytes.count)] \(decoded) raw=\(bytes)")
-          } else {
-            print("[reportId=\(report.reportId) len=\(report.bytes.count)] \(bytes)")
-          }
-        },
-        openOptions: openOptions
-      )
-      stopHandler = {
-        listener.stop()
-      }
-    case .values:
-      let listener = HIDValueListener(device: device)
-      try listener.start(
-        handler: { event in
-          let usagePage = hex(event.usagePage, width: 2)
-          let usage = hex(event.usage, width: 2)
-          if options.decode {
-            let name = usageName(usagePage: event.usagePage, usage: event.usage)
-            print("[\(name)] value=\(event.intValue) logical=\(event.logicalMin)...\(event.logicalMax) type=\(event.elementType) cookie=\(event.cookie)")
-          } else {
-            print("[usagePage=\(usagePage) usage=\(usage) value=\(event.intValue) logical=\(event.logicalMin)...\(event.logicalMax) type=\(event.elementType) cookie=\(event.cookie)]")
-          }
-        },
-        openOptions: openOptions
-      )
-      stopHandler = {
-        listener.stop()
-      }
+  return 0
+}
+
+func runListen(_ options: ListenOptions) throws -> Int32 {
+  let devices = try HIDEnumerator().openDevices(match: options.filter.match)
+  guard let device = selectDevice(from: devices, index: options.index) else {
+    return 2
+  }
+
+  let info = device.info
+  print("Listening on \(hex(info.vendorId)):\(hex(info.productId)) \(info.product) [\(info.manufacturer)]")
+  print("Press buttons or move controls. Ctrl+C to stop.")
+
+  let stopHandler: () -> Void
+  let openOptions = options.seize
+    ? IOOptionBits(kIOHIDOptionsTypeSeizeDevice)
+    : IOOptionBits(kIOHIDOptionsTypeNone)
+
+  switch options.mode {
+  case .reports:
+    let listener = HIDInputListener(device: device)
+    try listener.start(
+      handler: { report in
+        let bytes = report.bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
+        if options.decode {
+          let decoded = decodeKeyboardReport(report)
+          print("[reportId=\(report.reportId) len=\(report.bytes.count)] \(decoded) raw=\(bytes)")
+        } else {
+          print("[reportId=\(report.reportId) len=\(report.bytes.count)] \(bytes)")
+        }
+      },
+      openOptions: openOptions
+    )
+    stopHandler = {
+      listener.stop()
     }
+  case .values:
+    let listener = HIDValueListener(device: device)
+    try listener.start(
+      handler: { event in
+        let usagePage = hex(event.usagePage, width: 2)
+        let usage = hex(event.usage, width: 2)
+        if options.decode {
+          let name = usageName(usagePage: event.usagePage, usage: event.usage)
+          print("[\(name)] value=\(event.intValue) logical=\(event.logicalMin)...\(event.logicalMax) type=\(event.elementType) cookie=\(event.cookie)")
+        } else {
+          print("[usagePage=\(usagePage) usage=\(usage) value=\(event.intValue) logical=\(event.logicalMin)...\(event.logicalMax) type=\(event.elementType) cookie=\(event.cookie)]")
+        }
+      },
+      openOptions: openOptions
+    )
+    stopHandler = {
+      listener.stop()
+    }
+  }
 
-    let signalSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
-    signal(SIGINT, SIG_IGN)
-    signalSource.setEventHandler {
+  let signalSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+  signal(SIGINT, SIG_IGN)
+  signalSource.setEventHandler {
+    stopHandler()
+    CFRunLoopStop(CFRunLoopGetCurrent())
+  }
+  signalSource.resume()
+
+  if let duration = options.duration {
+    DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
       stopHandler()
       CFRunLoopStop(CFRunLoopGetCurrent())
     }
-    signalSource.resume()
-
-    if let duration = options.duration {
-      DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
-        stopHandler()
-        CFRunLoopStop(CFRunLoopGetCurrent())
-      }
-    }
-
-    CFRunLoopRun()
-    return 0
-  } catch {
-    print("Error: \(error.localizedDescription)")
-    return 2
   }
+
+  CFRunLoopRun()
+  return 0
 }
 
 func bytesToHexString(_ bytes: [UInt8]) -> String {
   bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
 }
 
-func runReports(_ options: ReportsOptions) -> Int32 {
-  do {
-    let devices = try HIDEnumerator().openDevices(match: matchFrom(filter: options.filter))
-    guard let device = selectDevice(from: devices, index: options.index) else {
-      return 2
-    }
-
-    let info = device.info
-    print("Report summary for \(hex(info.vendorId)):\(hex(info.productId)) \(info.product) [\(info.manufacturer)]")
-
-    for type in [HIDReportTypeKind.input, .output, .feature] {
-      let ids = device.reportIDs(for: type)
-      let size = device.maxReportSize(for: type)
-      let label = type.rawValue.uppercased()
-      if ids.isEmpty {
-        print("  \(label): none (maxSize=\(size))")
-      } else {
-        let idText = ids.map { hex($0, width: 2) }.joined(separator: ", ")
-        print("  \(label): ids=[\(idText)] maxSize=\(size)")
-      }
-    }
-    return 0
-  } catch {
-    print("Error: \(error.localizedDescription)")
+func runReports(_ options: ReportsOptions) throws -> Int32 {
+  let devices = try HIDEnumerator().openDevices(match: options.filter.match)
+  guard let device = selectDevice(from: devices, index: options.index) else {
     return 2
   }
+
+  let info = device.info
+  print("Report summary for \(hex(info.vendorId)):\(hex(info.productId)) \(info.product) [\(info.manufacturer)]")
+
+  for type in [HIDReportTypeKind.input, .output, .feature] {
+    let ids = device.reportIDs(for: type)
+    let size = device.maxReportSize(for: type)
+    let label = type.rawValue.uppercased()
+    if ids.isEmpty {
+      print("  \(label): none (maxSize=\(size))")
+    } else {
+      let idText = ids.map { hex($0, width: 2) }.joined(separator: ", ")
+      print("  \(label): ids=[\(idText)] maxSize=\(size)")
+    }
+  }
+  return 0
 }
 
-func runReportGet(_ options: ReportGetOptions) -> Int32 {
-  do {
-    let devices = try HIDEnumerator().openDevices(match: matchFrom(filter: options.filter))
-    guard let device = selectDevice(from: devices, index: options.index) else {
-      return 2
-    }
-    guard let reportId = options.reportId else {
-      print("Missing report id")
-      return 2
-    }
-
-    let openOptions = options.seize
-      ? IOOptionBits(kIOHIDOptionsTypeSeizeDevice)
-      : IOOptionBits(kIOHIDOptionsTypeNone)
-
-    let report = try device.getReport(
-      type: options.type,
-      reportId: reportId,
-      length: options.length,
-      openOptions: openOptions
-    )
-    print("[type=\(options.type.rawValue) id=\(hex(reportId, width: 2)) len=\(report.count)] \(bytesToHexString(report))")
-    return 0
-  } catch {
-    print("Error: \(error.localizedDescription)")
+func runReportGet(_ options: ReportGetOptions) throws -> Int32 {
+  let devices = try HIDEnumerator().openDevices(match: options.filter.match)
+  guard let device = selectDevice(from: devices, index: options.index) else {
     return 2
   }
+  guard let reportId = options.reportId else {
+    print("Missing report id")
+    return 2
+  }
+
+  let openOptions = options.seize
+    ? IOOptionBits(kIOHIDOptionsTypeSeizeDevice)
+    : IOOptionBits(kIOHIDOptionsTypeNone)
+
+  let report = try device.getReport(
+    type: options.type,
+    reportId: reportId,
+    length: options.length,
+    openOptions: openOptions
+  )
+  print("[type=\(options.type.rawValue) id=\(hex(reportId, width: 2)) len=\(report.count)] \(bytesToHexString(report))")
+  return 0
 }
 
-func runReportSet(_ options: ReportSetOptions) -> Int32 {
-  do {
-    let devices = try HIDEnumerator().openDevices(match: matchFrom(filter: options.filter))
-    guard let device = selectDevice(from: devices, index: options.index) else {
-      return 2
-    }
-    guard let reportId = options.reportId else {
-      print("Missing report id")
-      return 2
-    }
-    guard !options.data.isEmpty else {
-      print("Missing report data")
-      return 2
-    }
-
-    let openOptions = options.seize
-      ? IOOptionBits(kIOHIDOptionsTypeSeizeDevice)
-      : IOOptionBits(kIOHIDOptionsTypeNone)
-
-    try device.setReport(
-      type: options.type,
-      reportId: reportId,
-      bytes: options.data,
-      openOptions: openOptions
-    )
-    print("[type=\(options.type.rawValue) id=\(hex(reportId, width: 2)) len=\(options.data.count)] wrote \(bytesToHexString(options.data))")
-    return 0
-  } catch {
-    print("Error: \(error.localizedDescription)")
+func runReportSet(_ options: ReportSetOptions) throws -> Int32 {
+  let devices = try HIDEnumerator().openDevices(match: options.filter.match)
+  guard let device = selectDevice(from: devices, index: options.index) else {
     return 2
   }
+  guard let reportId = options.reportId else {
+    print("Missing report id")
+    return 2
+  }
+  guard !options.data.isEmpty else {
+    print("Missing report data")
+    return 2
+  }
+
+  let openOptions = options.seize
+    ? IOOptionBits(kIOHIDOptionsTypeSeizeDevice)
+    : IOOptionBits(kIOHIDOptionsTypeNone)
+
+  try device.setReport(
+    type: options.type,
+    reportId: reportId,
+    bytes: options.data,
+    openOptions: openOptions
+  )
+  print("[type=\(options.type.rawValue) id=\(hex(reportId, width: 2)) len=\(options.data.count)] wrote \(bytesToHexString(options.data))")
+  return 0
 }
 
 func runLightingProbe(_ options: LightingProbeOptions) -> Int32 {
   do {
-    let devices = try HIDEnumerator().openDevices(match: matchFrom(filter: options.filter))
+    let devices = try HIDEnumerator().openDevices(match: options.filter.match)
     guard let device = selectDevice(from: devices, index: options.index) else {
       return 2
     }
@@ -1131,7 +1012,7 @@ func runLightingProbe(_ options: LightingProbeOptions) -> Int32 {
 
 func runLighting(_ options: LightingOptions) -> Int32 {
   do {
-    let devices = try HIDEnumerator().openDevices(match: matchFrom(filter: options.filter))
+    let devices = try HIDEnumerator().openDevices(match: options.filter.match)
     guard let device = selectDevice(from: devices, index: options.index) else {
       return 2
     }
@@ -1159,37 +1040,29 @@ func runLighting(_ options: LightingOptions) -> Int32 {
       )
     }
 
-    func statusAndCommand(_ response: [UInt8]) -> (UInt8, UInt8) {
+    func send(_ label: String, _ request: [UInt8]) throws {
+      let response = try sendFeatureCommand(request)
       let status = response.first ?? 0
       let command: UInt8 = response.count > 7 ? response[7] : 0
-      return (status, command)
+      print("\(label) status=\(hex(Int(status), width: 2)) command=\(hex(Int(command), width: 2))")
     }
 
     if let brightness = options.brightness {
-      let request = TartarusProLightingProtocol.brightnessReport(value: brightness)
-      let response = try sendFeatureCommand(request)
-      let (status, command) = statusAndCommand(response)
-      print(
-        "brightness=\(brightness) status=\(hex(Int(status), width: 2)) command=\(hex(Int(command), width: 2))"
-      )
+      try send("brightness=\(brightness)", TartarusProLightingProtocol.brightnessReport(value: brightness))
     }
 
     if let staticColor = options.staticColor {
-      let request = TartarusProLightingProtocol.staticEffectReport(color: staticColor)
-      let response = try sendFeatureCommand(request)
-      let (status, command) = statusAndCommand(response)
-      print(
-        "static=\(String(format: "%02X%02X%02X", staticColor.r, staticColor.g, staticColor.b)) status=\(hex(Int(status), width: 2)) command=\(hex(Int(command), width: 2))"
+      try send(
+        "static=\(String(format: "%02X%02X%02X", staticColor.r, staticColor.g, staticColor.b))",
+        TartarusProLightingProtocol.staticEffectReport(color: staticColor)
       )
     }
 
     if let layer = options.layer {
       let color = TartarusProLightingColor.layerIndicator(layer: layer)
-      let request = TartarusProLightingProtocol.profileIndicatorReport(layer: layer)
-      let response = try sendFeatureCommand(request)
-      let (status, command) = statusAndCommand(response)
-      print(
-        "layer=\(layer) color=\(String(format: "%02X%02X%02X", color.r, color.g, color.b)) status=\(hex(Int(status), width: 2)) command=\(hex(Int(command), width: 2))"
+      try send(
+        "layer=\(layer) color=\(String(format: "%02X%02X%02X", color.r, color.g, color.b))",
+        TartarusProLightingProtocol.profileIndicatorReport(layer: layer)
       )
     }
 
@@ -1203,10 +1076,9 @@ func runLighting(_ options: LightingOptions) -> Int32 {
         secondaryColor: color2,
         speed: speed
       )
-      let response = try sendFeatureCommand(request)
-      let (status, command) = statusAndCommand(response)
-      print(
-        "effect=\(effect.rawValue) color1=\(String(format: "%02X%02X%02X", color1.r, color1.g, color1.b)) color2=\(String(format: "%02X%02X%02X", color2.r, color2.g, color2.b)) speed=\(speed) status=\(hex(Int(status), width: 2)) command=\(hex(Int(command), width: 2))"
+      try send(
+        "effect=\(effect.rawValue) color1=\(String(format: "%02X%02X%02X", color1.r, color1.g, color1.b)) color2=\(String(format: "%02X%02X%02X", color2.r, color2.g, color2.b)) speed=\(speed)",
+        request
       )
     }
 
@@ -1246,23 +1118,28 @@ func run() -> Int32 {
     return 1
   }
 
-  switch command {
-  case let .list(options):
-    return runList(options)
-  case let .describe(options):
-    return runDescribe(options)
-  case let .listen(options):
-    return runListen(options)
-  case let .reports(options):
-    return runReports(options)
-  case let .reportGet(options):
-    return runReportGet(options)
-  case let .reportSet(options):
-    return runReportSet(options)
-  case let .lightingProbe(options):
-    return runLightingProbe(options)
-  case let .lighting(options):
-    return runLighting(options)
+  do {
+    switch command {
+    case let .list(options):
+      return try runList(options)
+    case let .describe(options):
+      return try runDescribe(options)
+    case let .listen(options):
+      return try runListen(options)
+    case let .reports(options):
+      return try runReports(options)
+    case let .reportGet(options):
+      return try runReportGet(options)
+    case let .reportSet(options):
+      return try runReportSet(options)
+    case let .lightingProbe(options):
+      return runLightingProbe(options)
+    case let .lighting(options):
+      return runLighting(options)
+    }
+  } catch {
+    print("Error: \(error.localizedDescription)")
+    return 2
   }
 }
 
