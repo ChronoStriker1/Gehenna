@@ -93,10 +93,7 @@ public enum HIDKeyMap {
     switch usage {
     case 0x00: return "None"
     case 0x04...0x1D:
-      if let scalar = UnicodeScalar(Int(usage) - 0x04 + 65) {
-        return String(Character(scalar))
-      }
-      return String(format: "Key(0x%02X)", usage)
+      return String(Character(UnicodeScalar(usage - 0x04 + 65)))
     case 0x1E...0x26:
       return String(Int(usage) - 0x1E + 1)
     case 0x27: return "0"

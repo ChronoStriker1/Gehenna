@@ -41,14 +41,6 @@ public struct Macro: Sendable, Codable, Equatable {
     self.steps = steps
   }
 
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case name
-    case group
-    case splitKeyEvents
-    case steps
-  }
-
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     id = try container.decode(UUID.self, forKey: .id)
@@ -56,15 +48,6 @@ public struct Macro: Sendable, Codable, Equatable {
     group = try container.decodeIfPresent(String.self, forKey: .group)
     splitKeyEvents = try container.decodeIfPresent(Bool.self, forKey: .splitKeyEvents) ?? false
     steps = try container.decode([MacroStep].self, forKey: .steps)
-  }
-
-  public func encode(to encoder: Encoder) throws {
-    var container = encoder.container(keyedBy: CodingKeys.self)
-    try container.encode(id, forKey: .id)
-    try container.encode(name, forKey: .name)
-    try container.encode(group, forKey: .group)
-    try container.encode(splitKeyEvents, forKey: .splitKeyEvents)
-    try container.encode(steps, forKey: .steps)
   }
 }
 
@@ -77,21 +60,10 @@ public struct MacroLibrary: Sendable, Codable, Equatable {
     self.groups = groups
   }
 
-  private enum CodingKeys: String, CodingKey {
-    case macros
-    case groups
-  }
-
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     macros = try container.decode([Macro].self, forKey: .macros)
     groups = try container.decodeIfPresent([String].self, forKey: .groups) ?? []
-  }
-
-  public func encode(to encoder: Encoder) throws {
-    var container = encoder.container(keyedBy: CodingKeys.self)
-    try container.encode(macros, forKey: .macros)
-    try container.encode(groups, forKey: .groups)
   }
 
   public func lookupById() -> [UUID: Macro] {

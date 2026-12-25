@@ -52,27 +52,4 @@ public struct HIDModifierSet {
     if set.contains(.rightGUI) { result.append(.rightGUI) }
     return result
   }
-
-  public static func fromModifiers(_ modifiers: [HIDModifier]) -> HIDKeyModifiers {
-    modifiers.reduce(into: HIDKeyModifiers()) { partial, modifier in
-      switch modifier {
-      case .leftControl:
-        partial.insert(.leftControl)
-      case .leftShift:
-        partial.insert(.leftShift)
-      case .leftAlt:
-        partial.insert(.leftAlt)
-      case .leftGUI:
-        partial.insert(.leftGUI)
-      case .rightControl:
-        partial.insert(.rightControl)
-      case .rightShift:
-        partial.insert(.rightShift)
-      case .rightAlt:
-        partial.insert(.rightAlt)
-      case .rightGUI:
-        partial.insert(.rightGUI)
-      }
-    }
-  }
 }
