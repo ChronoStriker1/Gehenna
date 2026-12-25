@@ -57,7 +57,7 @@ let package = Package(
     ),
     .testTarget(
       name: "GehennaTests",
-      dependencies: ["GehennaHID", "GehennaCore"]
+      dependencies: ["GehennaHID", "GehennaCore", "GehennaDaemonShared"]
     )
   ]
 )

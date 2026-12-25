@@ -545,7 +545,7 @@ func startActiveAppServer(
     _ = chmod(path, S_IRUSR | S_IWUSR)
   }
 
-  let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: DispatchQueue.global(qos: .utility))
+  let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: DispatchQueue.global(qos: .userInteractive))
   source.setEventHandler {
     while true {
       var addr = sockaddr()
@@ -557,16 +557,7 @@ func startActiveAppServer(
         }
         break
       }
-      var data = Data()
-      var buffer = [UInt8](repeating: 0, count: 4096)
-      while true {
-        let count = read(client, &buffer, buffer.count)
-        if count > 0 {
-          data.append(buffer, count: count)
-        } else {
-          break
-        }
-      }
+      let data = readClientMessage(client)
       close(client)
       if let message = try? JSONDecoder().decode(ActiveAppMessage.self, from: data) {
         state.set(message.bundleId)
@@ -637,7 +628,7 @@ func startControlServer(
     _ = chmod(path, S_IRUSR | S_IWUSR)
   }
 
-  let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: DispatchQueue.global(qos: .utility))
+  let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: DispatchQueue.global(qos: .userInteractive))
   source.setEventHandler {
     while true {
       var addr = sockaddr()
@@ -654,18 +645,7 @@ func startControlServer(
       // Switch client to blocking so we can reliably read the full JSON request.
       _ = fcntl(client, F_SETFL, 0)
 
-      var data = Data()
-      var buffer = [UInt8](repeating: 0, count: 4096)
-      while true {
-        let count = read(client, &buffer, buffer.count)
-        if count > 0 {
-          data.append(buffer, count: count)
-        } else if count < 0 && errno == EINTR {
-          continue
-        } else {
-          break
-        }
-      }
+      let data = readClientMessage(client)
 
       let response: DaemonControlResponse
       if let request = try? JSONDecoder().decode(DaemonControlRequest.self, from: data) {
@@ -693,6 +673,28 @@ func startControlServer(
   }
   source.resume()
   return source
+}
+
+func readClientMessage(_ client: Int32) -> Data {
+  let deadline = DispatchTime.now().uptimeNanoseconds + 250_000_000
+  var data = Data()
+  var buffer = [UInt8](repeating: 0, count: 4096)
+  while true {
+    let now = DispatchTime.now().uptimeNanoseconds
+    guard now < deadline else { return data }
+    var descriptor = pollfd(fd: client, events: Int16(POLLIN), revents: 0)
+    let ready = poll(&descriptor, 1, Int32((deadline - now + 999_999) / 1_000_000))
+    if ready < 0 && errno == EINTR {
+      continue
+    }
+    guard ready > 0 else { return data }
+    let count = read(client, &buffer, buffer.count)
+    if count > 0 {
+      data.append(buffer, count: count)
+    } else if count == 0 || (errno != EINTR && errno != EAGAIN) {
+      return data
+    }
+  }
 }
 
 func resolveProfile(config: ProfilesConfig?, bundleId: String?) -> LayeredProfile? {
@@ -756,6 +758,32 @@ func resolveAction(profile: LayeredProfile, layer: Int, inputId: String) -> Acti
     return fallback
   }
   return nil
+}
+
+struct HeldInputs {
+  private(set) var dpad: Set<String> = []
+  private var dpadMode: DPadMode = .fourWay
+  private var actions: [String: Action] = [:]
+
+  mutating func updateDpad(inputId: String, state: String, mode: DPadMode) -> DPadMode {
+    if state == "pressed" {
+      if dpad.isEmpty {
+        dpadMode = mode
+      }
+      dpad.insert(inputId)
+    } else if state == "released" {
+      dpad.remove(inputId)
+    }
+    return dpadMode
+  }
+
+  mutating func action(inputId: String, state: String, current: Action?) -> Action? {
+    if state == "released" {
+      return actions.removeValue(forKey: inputId)
+    }
+    actions[inputId] = current
+    return current
+  }
 }
 
 func cgFlags(from modifiers: [HIDModifier]?) -> CGEventFlags {
@@ -1005,6 +1033,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   let suppressor = EventSuppressor(window: 0.15)
   let suppressedKeys = SuppressedKeySet()
   var eventTap: KeyEventTap?
+  let daemonRunLoop = CFRunLoopGetCurrent()
   var tartarusKeyboardType: Int? = config.suppressKeyboardType
   let openOptions = config.seize
     ? IOOptionBits(kIOHIDOptionsTypeSeizeDevice)
@@ -1017,13 +1046,18 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   var layerHoldTimer: DispatchSourceTimer?
   var layerPopupTriggered = false
   var keymapPopupVisible = false
-  var dpadPressed: Set<String> = []
+  var heldInputs = HeldInputs()
   var lastDpadEffective: String? = nil
   var lightingListeners: [HIDInputListener] = []
   var activeLightingListenerIndex = 0
 
   if config.enableOutput && profiles == nil {
     print("Output enabled but no profiles loaded. Output will remain disabled.")
+  }
+
+  func performOnDaemonRunLoop(_ work: @escaping () -> Void) {
+    CFRunLoopPerformBlock(daemonRunLoop, CFRunLoopMode.commonModes.rawValue, work)
+    CFRunLoopWakeUp(daemonRunLoop)
   }
 
   func publishStatus(lastEvent: String?) {
@@ -1053,8 +1087,10 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     return
   }
   if let server = startActiveAppServer(state: activeAppState, onUpdate: { newBundleId in
-    if newBundleId != lastBundleId {
-      publishStatus(lastEvent: "app switched")
+    performOnDaemonRunLoop {
+      if newBundleId != lastBundleId {
+        publishStatus(lastEvent: "app switched")
+      }
     }
   }) {
     listeners.append(server)
@@ -1267,10 +1303,10 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   }
 
   func effectiveDpadInput() -> String? {
-    let up = dpadPressed.contains("dpad.up")
-    let down = dpadPressed.contains("dpad.down")
-    let left = dpadPressed.contains("dpad.left")
-    let right = dpadPressed.contains("dpad.right")
+    let up = heldInputs.dpad.contains("dpad.up")
+    let down = heldInputs.dpad.contains("dpad.down")
+    let left = heldInputs.dpad.contains("dpad.left")
+    let right = heldInputs.dpad.contains("dpad.right")
     if up && left { return "dpad.up_left" }
     if up && right { return "dpad.up_right" }
     if down && left { return "dpad.down_left" }
@@ -1285,10 +1321,11 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   func executeAction(
     inputId: String,
     state: String,
-    profile: LayeredProfile,
+    profile: LayeredProfile?,
     macroLookup: [UUID: Macro]
   ) {
-    guard let action = resolveAction(profile: profile, layer: effectiveLayer(), inputId: inputId) else {
+    let current = profile.flatMap { resolveAction(profile: $0, layer: effectiveLayer(), inputId: inputId) }
+    guard let action = heldInputs.action(inputId: inputId, state: state, current: current) else {
       return
     }
 
@@ -1321,18 +1358,13 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     inputId: String,
     state: String,
     mode: DPadMode,
-    profile: LayeredProfile,
+    profile: LayeredProfile?,
     macroLookup: [UUID: Macro]
   ) -> Bool {
     let baseIds: Set<String> = ["dpad.up", "dpad.down", "dpad.left", "dpad.right"]
     guard baseIds.contains(inputId) else { return false }
-    if mode == .fourWay {
+    if heldInputs.updateDpad(inputId: inputId, state: state, mode: mode) == .fourWay {
       return false
-    }
-    if state == "pressed" {
-      dpadPressed.insert(inputId)
-    } else if state == "released" {
-      dpadPressed.remove(inputId)
     }
     let effective = effectiveDpadInput()
     if effective != lastDpadEffective {
@@ -1403,11 +1435,12 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   func handleAction(inputId: String, state: String) {
     let (profilesConfig, macroLookup) = runtime.snapshot()
     let bundleId = activeAppState.get()
-    guard enableOutput, let profile = resolveProfile(config: profilesConfig, bundleId: bundleId) else {
+    guard enableOutput else {
       return
     }
+    let profile = resolveProfile(config: profilesConfig, bundleId: bundleId)
 
-    let dpadMode = profile.dpadMode ?? .fourWay
+    let dpadMode = profile?.dpadMode ?? .fourWay
     if handleDpad(inputId: inputId, state: state, mode: dpadMode, profile: profile, macroLookup: macroLookup) {
       return
     }
