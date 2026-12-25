@@ -139,7 +139,7 @@
     },
     "wheel.click": {
       "kind": "button",
-      "hid": { "interface": 1, "usagePage": 9, "usage": 1 }
+      "hid": { "interface": 1, "usagePage": 9, "usage": 3 }
     },
     "layer.toggle": {
       "kind": "button",

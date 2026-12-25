@@ -3,6 +3,18 @@ import GehennaCore
 import XCTest
 
 final class WheelInputTests: XCTestCase {
+  func testShippedMappingResolvesTartarusProWheelPress() throws {
+    let configURL = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("configs/tartarus-pro.windows-default.json")
+    let mapping = try JSONDecoder().decode(DeviceMapping.self, from: Data(contentsOf: configURL))
+    let wheelPress = InputKey(interface: 1, usagePage: 9, usage: 3, modifiers: [])
+
+    XCTAssertEqual(buildLookup(mapping: mapping)[wheelPress], "wheel.click")
+  }
+
   func testWheelClickDoesNotTriggerWheelUpBinding() {
     let injector = RecordingEventInjector()
     let macroQueue = DispatchQueue(label: "gehenna.test.wheel-macro")

@@ -3,7 +3,7 @@
 ## Findings (Razer Tartarus Pro)
 - **Interface 2**: main keypad keys (keyboard report, reportId=1, len=24).
 - **Interface 0**: d-pad arrows (keyboard report, reportId=0, len=8).
-- **Interface 1**: scroll wheel (value events on GenericDesktop Wheel).
+- **Interface 1**: scroll wheel (value events on GenericDesktop Wheel) and wheel press (Button page 9, usage 3).
 
 The device emits keypad keys as **Ctrl + key** chords. We treat the chord as the physical button identity.
 
