@@ -20,6 +20,26 @@ final class GehennaCoreTests: XCTestCase {
     XCTAssertEqual(HIDKeyMap.usage(forKeyCode: 57), 0x39)
   }
 
+  func testHIDKeyMapParseUsageAcceptsDecimalAndHexAndRejectsInvalidText() {
+    XCTAssertEqual(HIDKeyMap.parseUsage("4"), 4)
+    XCTAssertEqual(HIDKeyMap.parseUsage(" 26 "), 26)
+    XCTAssertEqual(HIDKeyMap.parseUsage("0x28"), 40)
+    XCTAssertEqual(HIDKeyMap.parseUsage("0X05"), 5)
+    XCTAssertEqual(HIDKeyMap.parseUsage("0xE1"), 225)
+    XCTAssertEqual(HIDKeyMap.parseUsage("0"), 0)
+    XCTAssertEqual(HIDKeyMap.parseUsage("255"), 255)
+    XCTAssertNil(HIDKeyMap.parseUsage(""))
+    XCTAssertNil(HIDKeyMap.parseUsage("   "))
+    XCTAssertNil(HIDKeyMap.parseUsage("B"))
+    XCTAssertNil(HIDKeyMap.parseUsage("0x"))
+    XCTAssertNil(HIDKeyMap.parseUsage("0x100"))
+    XCTAssertNil(HIDKeyMap.parseUsage("256"))
+    XCTAssertNil(HIDKeyMap.parseUsage("-1"))
+    XCTAssertNil(HIDKeyMap.parseUsage("+4"))
+    XCTAssertNil(HIDKeyMap.parseUsage("0x-4"))
+    XCTAssertNil(HIDKeyMap.parseUsage("0xZZ"))
+  }
+
   func testMappingLoader() throws {
     let json = """
     {

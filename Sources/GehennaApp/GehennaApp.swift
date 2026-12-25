@@ -2171,6 +2171,25 @@ struct KeyActionEditor: View {
     self.onCancel = onCancel
   }
 
+  private var parsedKeyCode: Int? {
+    HIDKeyMap.parseUsage(keyCodeText)
+  }
+
+  private var parsedScrollMultiplier: Int? {
+    Int(scrollMultiplierText.trimmingCharacters(in: .whitespacesAndNewlines))
+  }
+
+  private var canSave: Bool {
+    switch actionType {
+    case .disabled, .macro:
+      return true
+    case .key:
+      return parsedKeyCode != nil
+    case .scroll:
+      return parsedScrollMultiplier != nil
+    }
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       Text("Edit \(keyId)")
@@ -2187,6 +2206,11 @@ struct KeyActionEditor: View {
       if actionType == .key {
         TextField("Key code (HID usage)", text: $keyCodeText)
           .textFieldStyle(.roundedBorder)
+        if parsedKeyCode == nil {
+          Text("Enter a HID usage (0-255 or 0x00-0xFF).")
+            .font(.caption)
+            .foregroundStyle(.red)
+        }
         Text("Modifiers")
           .font(.headline)
         VStack(alignment: .leading, spacing: 6) {
@@ -2225,16 +2249,21 @@ struct KeyActionEditor: View {
           case .disabled:
             action = Action(type: .disabled)
           case .key:
-            let code = Int(keyCodeText) ?? 0
+            guard let code = parsedKeyCode else {
+              return
+            }
             action = Action(type: .key, keyCode: code, modifiers: Array(modifiers))
           case .macro:
             action = Action(type: .macro, macroId: selectedMacroId)
           case .scroll:
-            let multiplier = Int(scrollMultiplierText) ?? 1
+            guard let multiplier = parsedScrollMultiplier else {
+              return
+            }
             action = Action(type: .scroll, scrollMultiplier: multiplier)
           }
           onSave(action)
         }
+        .disabled(!canSave)
         Button("Cancel") {
           onCancel()
         }
@@ -2423,21 +2452,44 @@ private struct EditableMacroStep: Identifiable {
     self.pairedKeyUp = pairedKeyUp
   }
 
-  func toMacroStep() -> MacroStep {
+  var parsedUsage: Int? {
+    HIDKeyMap.parseUsage(keyCodeText)
+  }
+
+  var parsedDelayMs: Int? {
+    let trimmed = delayMsText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed.allSatisfy({ $0.isASCII && $0.isNumber }), let value = Int(trimmed) else {
+      return nil
+    }
+    return value
+  }
+
+  var isValid: Bool {
     switch type {
     case .delay:
-      let parsedDelay = Int(delayMsText) ?? 0
-      let clampedDelay = max(0, parsedDelay)
-      return MacroStep(type: .delay, delayMs: clampedDelay)
+      return parsedDelayMs != nil
     case .keyDown, .keyUp:
-      let parsedUsage = Int(keyCodeText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 4
-      let clampedUsage = max(0, min(255, parsedUsage))
+      return parsedUsage != nil
+    }
+  }
+
+  func toMacroStep() -> MacroStep? {
+    switch type {
+    case .delay:
+      guard let delay = parsedDelayMs else {
+        return nil
+      }
+      return MacroStep(type: .delay, delayMs: delay)
+    case .keyDown, .keyUp:
+      guard let usage = parsedUsage else {
+        return nil
+      }
       let orderedModifiers = modifiersSelection.sorted {
         (modifierOrder.firstIndex(of: $0) ?? Int.max) < (modifierOrder.firstIndex(of: $1) ?? Int.max)
       }
       return MacroStep(
         type: type,
-        keyCode: clampedUsage,
+        keyCode: usage,
         modifiers: orderedModifiers.isEmpty ? nil : orderedModifiers
       )
     }
@@ -2448,9 +2500,14 @@ private struct EditableMacroStep: Identifiable {
   }
 
   func keySignatureMatches(_ other: EditableMacroStep) -> Bool {
-    keyCodeText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard modifiersSelection == other.modifiersSelection else {
+      return false
+    }
+    if let lhs = parsedUsage, let rhs = other.parsedUsage {
+      return lhs == rhs
+    }
+    return keyCodeText.trimmingCharacters(in: .whitespacesAndNewlines)
       == other.keyCodeText.trimmingCharacters(in: .whitespacesAndNewlines)
-      && modifiersSelection == other.modifiersSelection
   }
 }
 
@@ -2561,10 +2618,9 @@ struct MacroEditorSheet: View {
         }
         Button("Save") {
           let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-          guard !trimmedName.isEmpty else {
+          guard !trimmedName.isEmpty, let rebuiltSteps = rebuiltMacroSteps() else {
             return
           }
-          let rebuiltSteps = rebuiltMacroSteps()
           onSave(
             Macro(
               id: macro.id,
@@ -2575,7 +2631,7 @@ struct MacroEditorSheet: View {
             )
           )
         }
-        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .disabled(!canSave)
       }
     }
     .padding(20)
@@ -2622,6 +2678,11 @@ struct MacroEditorSheet: View {
       .frame(width: 120)
       Text("ms")
         .foregroundStyle(.secondary)
+      if steps[index].parsedDelayMs == nil {
+        Text("Invalid")
+          .foregroundStyle(.red)
+          .font(.system(.footnote, design: .monospaced))
+      }
     case .keyDown, .keyUp:
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 8) {
@@ -2638,9 +2699,15 @@ struct MacroEditorSheet: View {
           )
           .textFieldStyle(.roundedBorder)
           .frame(width: 80)
-          Text(readableKeyLabel(forUsage: Int(steps[index].keyCodeText) ?? 0))
-            .foregroundStyle(.secondary)
-            .font(.system(.footnote, design: .monospaced))
+          if let usage = steps[index].parsedUsage {
+            Text(readableKeyLabel(forUsage: usage))
+              .foregroundStyle(.secondary)
+              .font(.system(.footnote, design: .monospaced))
+          } else {
+            Text("Invalid")
+              .foregroundStyle(.red)
+              .font(.system(.footnote, design: .monospaced))
+          }
         }
         HStack(spacing: 6) {
           Text("Modifiers")
@@ -2664,6 +2731,10 @@ struct MacroEditorSheet: View {
     }
   }
 
+  private var canSave: Bool {
+    !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && steps.allSatisfy(\.isValid)
+  }
+
   private func keyStepLabel(_ step: EditableMacroStep) -> String {
     if !splitKeyEvents, step.type == .keyDown, step.pairedKeyUp {
       return "Key Tap"
@@ -2671,19 +2742,34 @@ struct MacroEditorSheet: View {
     return step.type == .keyDown ? "Key Down" : "Key Up"
   }
 
-  private func rebuiltMacroSteps() -> [MacroStep] {
+  private func rebuiltMacroSteps() -> [MacroStep]? {
     if splitKeyEvents {
-      return steps.map { $0.toMacroStep() }
+      var rebuilt: [MacroStep] = []
+      for step in steps {
+        guard let built = step.toMacroStep() else {
+          return nil
+        }
+        rebuilt.append(built)
+      }
+      return rebuilt
     }
     var rebuilt: [MacroStep] = []
     for step in steps {
       switch step.type {
       case .delay:
-        rebuilt.append(step.toMacroStep())
+        guard let built = step.toMacroStep() else {
+          return nil
+        }
+        rebuilt.append(built)
       case .keyUp:
-        rebuilt.append(step.toMacroStep())
+        guard let built = step.toMacroStep() else {
+          return nil
+        }
+        rebuilt.append(built)
       case .keyDown:
-        let down = step.toMacroStep()
+        guard let down = step.toMacroStep() else {
+          return nil
+        }
         rebuilt.append(down)
         if step.pairedKeyUp {
           rebuilt.append(
@@ -2706,15 +2792,15 @@ struct MacroEditorSheet: View {
         var down = step
         down.pairedKeyUp = false
         expanded.append(down)
-        expanded.append(
-          EditableMacroStep(
-            step: MacroStep(
-              type: .keyUp,
-              keyCode: Int(step.keyCodeText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 4,
-              modifiers: Array(step.modifiersSelection)
-            )
+        var up = EditableMacroStep(
+          step: MacroStep(
+            type: .keyUp,
+            keyCode: step.parsedUsage,
+            modifiers: Array(step.modifiersSelection)
           )
         )
+        up.keyCodeText = step.keyCodeText
+        expanded.append(up)
       } else {
         var copy = step
         copy.pairedKeyUp = false

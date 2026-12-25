@@ -89,6 +89,30 @@ public enum HIDKeyMap {
     keyCodeToUsage[keyCode]
   }
 
+  public static func parseUsage(_ text: String) -> Int? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      return nil
+    }
+    let parsed: Int?
+    if trimmed.hasPrefix("0x") || trimmed.hasPrefix("0X") {
+      let hex = trimmed.dropFirst(2)
+      guard !hex.isEmpty, hex.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+        return nil
+      }
+      parsed = Int(hex, radix: 16)
+    } else {
+      guard trimmed.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+        return nil
+      }
+      parsed = Int(trimmed, radix: 10)
+    }
+    guard let value = parsed, (0...255).contains(value) else {
+      return nil
+    }
+    return value
+  }
+
   private static let keyCodeToUsage: [Int: Int] = {
     var map: [Int: Int] = [:]
     for (usage, keyCode) in usageToKeyCode {
