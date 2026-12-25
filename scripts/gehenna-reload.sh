@@ -15,4 +15,20 @@ if [ "$(/usr/bin/id -u)" -ne 0 ]; then
   fi
 fi
 
-exec /usr/bin/pkill -USR1 -f 'gehenna-daemon-mode|GehennaDaemon'
+find_daemon_pids() {
+  /usr/bin/pgrep -x GehennaDaemon 2>/dev/null || true
+  for PID in $(/usr/bin/pgrep -x GehennaApp 2>/dev/null || true); do
+    ARGS="$(/bin/ps -ww -p "$PID" -o args= 2>/dev/null || true)"
+    case " $ARGS " in
+      *" --gehenna-daemon-mode "*)
+        printf '%s\n' "$PID"
+        ;;
+    esac
+  done
+}
+
+DAEMON_PIDS="$(find_daemon_pids)"
+if [ -z "$DAEMON_PIDS" ]; then
+  exit 1
+fi
+exec /bin/kill -USR1 $DAEMON_PIDS

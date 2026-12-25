@@ -113,9 +113,21 @@ fi
 /bin/chmod 755 "$LOG_DIR" 2>/dev/null || true
 /bin/chmod 664 "$LOG_FILE" 2>/dev/null || true
 
-DAEMON_PATTERN='gehenna-daemon-mode|GehennaDaemon'
-if /usr/bin/pgrep -f "$DAEMON_PATTERN" >/dev/null 2>&1; then
-  /usr/bin/pkill -f "$DAEMON_PATTERN" || true
+find_daemon_pids() {
+  /usr/bin/pgrep -x GehennaDaemon 2>/dev/null || true
+  for PID in $(/usr/bin/pgrep -x GehennaApp 2>/dev/null || true); do
+    ARGS="$(/bin/ps -ww -p "$PID" -o args= 2>/dev/null || true)"
+    case " $ARGS " in
+      *" --gehenna-daemon-mode "*)
+        printf '%s\n' "$PID"
+        ;;
+    esac
+  done
+}
+
+DAEMON_PIDS="$(find_daemon_pids)"
+if [ -n "$DAEMON_PIDS" ]; then
+  /bin/kill -TERM $DAEMON_PIDS 2>/dev/null || true
   sleep 0.2
 fi
 

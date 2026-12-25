@@ -401,6 +401,42 @@ final class StatusPublisher {
   }
 }
 
+public enum DaemonProcessMatcher {
+  public static let daemonModeFlag = "--gehenna-daemon-mode"
+
+  public static func isDaemonCommand(processName: String, arguments: String) -> Bool {
+    if processName == "GehennaDaemon" {
+      return true
+    }
+    if processName == "GehennaApp" {
+      return hasDaemonModeFlag(in: arguments)
+    }
+    return false
+  }
+
+  public static func hasDaemonModeFlag(in arguments: String) -> Bool {
+    arguments.split(whereSeparator: \.isWhitespace).contains { $0 == daemonModeFlag }
+  }
+
+  public static func parseDaemonAppPIDs(fromPsOutput output: String, excluding currentPID: pid_t = getpid()) -> [pid_t] {
+    var result: [pid_t] = []
+    for line in output.split(whereSeparator: \.isNewline) {
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      guard !trimmed.isEmpty else { continue }
+      let parts = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+      guard parts.count == 2,
+            let pid = pid_t(parts[0]),
+            pid != currentPID else {
+        continue
+      }
+      if hasDaemonModeFlag(in: String(parts[1])) {
+        result.append(pid)
+      }
+    }
+    return result
+  }
+}
+
 enum DaemonError: Error, LocalizedError {
   case alreadyRunning
 

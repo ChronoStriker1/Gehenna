@@ -24,8 +24,7 @@ enum AppInfo {
   static let version = "0.7.5"
 }
 
-private let gehennaDaemonModeFlag = "--gehenna-daemon-mode"
-private let daemonProcessRegex = "gehenna-daemon-mode|GehennaDaemon"
+private let gehennaDaemonModeFlag = DaemonProcessMatcher.daemonModeFlag
 
 private func daemonModeArgumentsFromCommandLine(_ commandLine: [String] = CommandLine.arguments) -> [String]? {
   guard commandLine.contains(gehennaDaemonModeFlag) else {
@@ -159,22 +158,48 @@ final class DaemonController: ObservableObject {
     daemonLogHandle = nil
   }
 
-  private func runningDaemonPIDs() -> [Int] {
+  private func pgrepExactPIDs(named processName: String) -> [pid_t] {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-    process.arguments = ["-f", daemonProcessRegex]
+    process.arguments = ["-x", processName]
     let output = Pipe()
     process.standardOutput = output
     do {
       try process.run()
       let data = output.fileHandleForReading.readDataToEndOfFile()
+      process.waitUntilExit()
       let text = String(data: data, encoding: .utf8) ?? ""
+      let selfPID = getpid()
       return text
         .split(whereSeparator: \.isNewline)
-        .compactMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        .compactMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        .filter { $0 != selfPID }
     } catch {
       return []
     }
+  }
+
+  private func runningDaemonPIDs() -> [pid_t] {
+    var matched = pgrepExactPIDs(named: "GehennaDaemon")
+    let appPIDs = pgrepExactPIDs(named: "GehennaApp")
+    if !appPIDs.isEmpty {
+      let process = Process()
+      process.executableURL = URL(fileURLWithPath: "/bin/ps")
+      process.arguments = ["-ww", "-p", appPIDs.map(String.init).joined(separator: ","), "-o", "pid=,args="]
+      let output = Pipe()
+      process.standardOutput = output
+      if (try? process.run()) != nil {
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let text = String(data: data, encoding: .utf8) ?? ""
+        for pid in DaemonProcessMatcher.parseDaemonAppPIDs(fromPsOutput: text, excluding: getpid()) {
+          if !matched.contains(pid) {
+            matched.append(pid)
+          }
+        }
+      }
+    }
+    return matched
   }
 
   private func hasRunningDaemonProcess() -> Bool {
@@ -377,15 +402,11 @@ final class DaemonController: ObservableObject {
     return args
   }
 
-  private func sendDaemonSignal(_ signalName: String) {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-    process.arguments = ["-\(signalName)", "-f", daemonProcessRegex]
-    do {
-      try process.run()
-      process.waitUntilExit()
-    } catch {
-      logApp("sendDaemonSignal failed signal=\(signalName) error=\(error.localizedDescription)")
+  private func sendDaemonSignal(_ signalNumber: Int32) {
+    for pid in runningDaemonPIDs() {
+      if kill(pid, signalNumber) != 0 && errno != ESRCH {
+        logApp("sendDaemonSignal failed pid=\(pid) signal=\(signalNumber) errno=\(errno)")
+      }
     }
   }
 
@@ -446,7 +467,10 @@ final class DaemonController: ObservableObject {
     if let task = daemonLaunchTask, task.isRunning {
       task.terminate()
     }
-    sendDaemonSignal("TERM")
+    if statusReader != nil, daemonPID > 0 {
+      _ = kill(daemonPID, SIGTERM)
+    }
+    sendDaemonSignal(SIGTERM)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
       self?.status = "Stop signal sent."
       self?.refreshStatus()
@@ -464,8 +488,8 @@ final class DaemonController: ObservableObject {
   }
 
   func reloadConfigs() {
-    if statusReader == nil || kill(daemonPID, SIGUSR1) != 0 {
-      sendDaemonSignal("USR1")
+    if statusReader == nil || daemonPID <= 0 || kill(daemonPID, SIGUSR1) != 0 {
+      sendDaemonSignal(SIGUSR1)
     }
     status = "Reload signal sent."
   }
