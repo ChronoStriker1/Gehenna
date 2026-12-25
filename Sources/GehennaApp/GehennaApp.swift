@@ -1746,7 +1746,7 @@ struct KeymapView: View {
     let url = macrosURL()
     do {
       let library = try loader.load(from: url)
-      macrosLookup = Dictionary(uniqueKeysWithValues: library.macros.map { ($0.id, $0) })
+      macrosLookup = library.lookupById()
     } catch {
       // leave lookup empty if missing
     }
@@ -2020,7 +2020,7 @@ struct KeymapPopupView: View {
     let loader = MacroLibraryLoader()
     let url = macrosURL()
     if let library = try? loader.load(from: url) {
-      macrosLookup = Dictionary(uniqueKeysWithValues: library.macros.map { ($0.id, $0) })
+      macrosLookup = library.lookupById()
     }
   }
 

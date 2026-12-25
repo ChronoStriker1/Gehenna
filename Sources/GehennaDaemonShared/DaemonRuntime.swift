@@ -41,6 +41,17 @@ struct InputEvent {
   let layerModifier: Bool
 }
 
+struct RuntimeReloadResult: Equatable {
+  let profilesReloaded: Bool
+  let macrosReloaded: Bool
+  let profilesError: String?
+  let macrosError: String?
+
+  var succeeded: Bool {
+    profilesError == nil && macrosError == nil
+  }
+}
+
 final class RuntimeState: @unchecked Sendable {
   private let queue = DispatchQueue(label: "gehenna.runtime")
   private var profilesConfig: ProfilesConfig?
@@ -56,6 +67,43 @@ final class RuntimeState: @unchecked Sendable {
       self.profilesConfig = profilesConfig
       self.macroLookup = macroLookup
     }
+  }
+
+  func reload(
+    loadProfiles: () throws -> ProfilesConfig,
+    loadMacros: () throws -> MacroLibrary
+  ) -> RuntimeReloadResult {
+    var loadedProfiles: ProfilesConfig?
+    var profilesError: String?
+    do {
+      loadedProfiles = try loadProfiles()
+    } catch {
+      profilesError = error.localizedDescription
+    }
+
+    var loadedMacros: [UUID: Macro]?
+    var macrosError: String?
+    do {
+      loadedMacros = try loadMacros().lookupById()
+    } catch {
+      macrosError = error.localizedDescription
+    }
+
+    queue.sync {
+      if let loadedProfiles {
+        self.profilesConfig = loadedProfiles
+      }
+      if let loadedMacros {
+        self.macroLookup = loadedMacros
+      }
+    }
+
+    return RuntimeReloadResult(
+      profilesReloaded: loadedProfiles != nil,
+      macrosReloaded: loadedMacros != nil,
+      profilesError: profilesError,
+      macrosError: macrosError
+    )
   }
 
   func snapshot() -> (ProfilesConfig?, [UUID: Macro]) {
@@ -938,6 +986,7 @@ final class SuppressedKeySet {
 final class KeyEventTap {
   private var tap: CFMachPort?
   private var source: CFRunLoopSource?
+  private var runLoop: CFRunLoop?
   private let handler: (CGEventType, CGEvent) -> Unmanaged<CGEvent>?
 
   init(handler: @escaping (CGEventType, CGEvent) -> Unmanaged<CGEvent>?) {
@@ -967,20 +1016,24 @@ final class KeyEventTap {
     self.tap = tap
     self.source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
     if let source {
-      CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+      let currentRunLoop: CFRunLoop = CFRunLoopGetCurrent()
+      self.runLoop = currentRunLoop
+      CFRunLoopAddSource(currentRunLoop, source, .commonModes)
     }
     CGEvent.tapEnable(tap: tap, enable: true)
   }
 
   func stop() {
     if let source {
-      CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .commonModes)
+      let targetRunLoop: CFRunLoop = runLoop ?? CFRunLoopGetCurrent()
+      CFRunLoopRemoveSource(targetRunLoop, source, .commonModes)
     }
     if let tap {
       CGEvent.tapEnable(tap: tap, enable: false)
     }
     source = nil
     tap = nil
+    runLoop = nil
   }
 }
 
@@ -1475,7 +1528,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     macroRunner: macroRunner,
     injectOnRelease: config.injectOnRelease
   )
-  let macroLookup = Dictionary(uniqueKeysWithValues: macros.macros.map { ($0.id, $0) })
+  let macroLookup = macros.lookupById()
   let runtime = RuntimeState(profilesConfig: profiles, macroLookup: macroLookup)
   let enableOutput = config.enableOutput && profiles != nil
   let suppressor = EventSuppressor(window: 0.15)
@@ -2272,12 +2325,26 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   let reloadSource = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
   signal(SIGUSR1, SIG_IGN)
   reloadSource.setEventHandler {
-    let profiles = try? loadProfiles(config: config)
-    let macros = (try? loadMacros(config: config)) ?? MacroLibrary(macros: [])
-    let updatedMacros = Dictionary(uniqueKeysWithValues: macros.macros.map { ($0.id, $0) })
-    runtime.update(profilesConfig: profiles, macroLookup: updatedMacros)
-    print("[reload] profiles and macros reloaded")
-    publishStatus(lastEvent: "reloaded profiles/macros")
+    let result = runtime.reload(
+      loadProfiles: { try loadProfiles(config: config) },
+      loadMacros: { try loadMacros(config: config) }
+    )
+    if let profilesError = result.profilesError {
+      print("[reload] failed to load profiles (keeping previous): \(profilesError)")
+    }
+    if let macrosError = result.macrosError {
+      print("[reload] failed to load macros (keeping previous): \(macrosError)")
+    }
+    if result.succeeded {
+      print("[reload] profiles and macros reloaded")
+      performOnDaemonRunLoop {
+        publishStatus(lastEvent: "reloaded profiles/macros")
+      }
+    } else {
+      performOnDaemonRunLoop {
+        publishStatus(lastEvent: "reload failed")
+      }
+    }
   }
   reloadSource.resume()
 

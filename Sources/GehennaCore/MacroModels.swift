@@ -93,6 +93,10 @@ public struct MacroLibrary: Sendable, Codable, Equatable {
     try container.encode(macros, forKey: .macros)
     try container.encode(groups, forKey: .groups)
   }
+
+  public func lookupById() -> [UUID: Macro] {
+    Dictionary(macros.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+  }
 }
 
 public enum ActionType: String, Codable, Sendable {
