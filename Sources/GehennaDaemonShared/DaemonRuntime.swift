@@ -5,22 +5,22 @@ import ApplicationServices
 import Darwin
 
 struct DaemonConfig {
-  let mappingPath: String?
-  let profilesPath: String?
-  let macrosPath: String?
-  let enableOutput: Bool
-  let seize: Bool
-  let blockNativeKeys: Bool
-  let injectOnRelease: Bool
-  let logInputEvents: Bool
-  let seizeFallback: Bool
-  let enableLighting: Bool
-  let lightingBrightness: UInt8?
-  let lightingStaticColor: TartarusProLightingColor?
-  let lightingEffect: TartarusProLightingEffect?
-  let lightingEffectColor1: TartarusProLightingColor?
-  let lightingEffectColor2: TartarusProLightingColor?
-  let lightingEffectSpeed: UInt8?
+  var mappingPath: String? = nil
+  var profilesPath: String? = nil
+  var macrosPath: String? = nil
+  var enableOutput = false
+  var seize = false
+  var blockNativeKeys = false
+  var injectOnRelease = true
+  var logInputEvents = false
+  var seizeFallback = false
+  var enableLighting = true
+  var lightingBrightness: UInt8? = nil
+  var lightingStaticColor: TartarusProLightingColor? = nil
+  var lightingEffect: TartarusProLightingEffect? = nil
+  var lightingEffectColor1: TartarusProLightingColor? = nil
+  var lightingEffectColor2: TartarusProLightingColor? = nil
+  var lightingEffectSpeed: UInt8? = nil
 }
 
 struct InputKey: Hashable {
@@ -124,21 +124,10 @@ public struct DaemonStatus: Codable {
   public let updatedAt: String
 }
 
-private let modifierOrder: [HIDModifier] = [
-  .leftControl,
-  .leftShift,
-  .leftAlt,
-  .leftGUI,
-  .rightControl,
-  .rightShift,
-  .rightAlt,
-  .rightGUI
-]
-
-func normalizedModifiers(_ modifiers: [HIDModifier]?) -> [HIDModifier] {
+public func normalizedModifiers(_ modifiers: [HIDModifier]?) -> [HIDModifier] {
   let list = modifiers ?? []
   return list.sorted {
-    (modifierOrder.firstIndex(of: $0) ?? Int.max) < (modifierOrder.firstIndex(of: $1) ?? Int.max)
+    (HIDModifier.allCases.firstIndex(of: $0) ?? 0) < (HIDModifier.allCases.firstIndex(of: $1) ?? 0)
   }
 }
 
@@ -148,85 +137,65 @@ func parseArgs(arguments: [String]) -> DaemonConfig {
     args.removeFirst()
   }
 
-  var mappingPath: String?
-  var profilesPath: String?
-  var macrosPath: String?
-  var enableOutput = false
-  var seize = false
-  var blockNativeKeys = false
-  var injectOnRelease = true
-  var logInputEvents = false
-  var seizeFallback = false
-  var enableLighting = true
-  var lightingBrightness: UInt8?
-  var lightingStaticColor: TartarusProLightingColor?
-  var lightingEffect: TartarusProLightingEffect?
-  var lightingEffectColor1: TartarusProLightingColor?
-  var lightingEffectColor2: TartarusProLightingColor?
-  var lightingEffectSpeed: UInt8?
+  var config = DaemonConfig()
   var index = 0
+  func nextValue() -> String? {
+    index += 1
+    return index < args.count ? args[index] : nil
+  }
+
   while index < args.count {
-    let arg = args[index]
-    switch arg {
+    switch args[index] {
     case "--mapping":
-      index += 1
-      if index < args.count {
-        mappingPath = args[index]
+      if let value = nextValue() {
+        config.mappingPath = value
       }
     case "--profiles":
-      index += 1
-      if index < args.count {
-        profilesPath = args[index]
+      if let value = nextValue() {
+        config.profilesPath = value
       }
     case "--macros":
-      index += 1
-      if index < args.count {
-        macrosPath = args[index]
+      if let value = nextValue() {
+        config.macrosPath = value
       }
     case "--enable-output":
-      enableOutput = true
-      blockNativeKeys = true
+      config.enableOutput = true
+      config.blockNativeKeys = true
     case "--seize":
-      seize = true
+      config.seize = true
     case "--seize-fallback":
-      seizeFallback = true
+      config.seizeFallback = true
     case "--allow-native":
-      blockNativeKeys = false
+      config.blockNativeKeys = false
     case "--inject-release":
-      injectOnRelease = true
+      config.injectOnRelease = true
     case "--log-input":
-      logInputEvents = true
+      config.logInputEvents = true
     case "--no-lighting":
-      enableLighting = false
+      config.enableLighting = false
     case "--lighting-brightness":
-      index += 1
-      if index < args.count, let value = Int(args[index]), (0...255).contains(value) {
-        lightingBrightness = UInt8(value)
+      if let raw = nextValue(), let value = Int(raw), (0...255).contains(value) {
+        config.lightingBrightness = UInt8(value)
       }
     case "--lighting-static":
-      index += 1
-      if index < args.count {
-        lightingStaticColor = TartarusProLightingColor.fromHexString(args[index])
+      if let raw = nextValue() {
+        config.lightingStaticColor = TartarusProLightingColor.fromHexString(raw)
       }
     case "--lighting-effect":
-      index += 1
-      if index < args.count {
-        lightingEffect = TartarusProLightingEffect.fromString(args[index])
+      if let raw = nextValue() {
+        config.lightingEffect = TartarusProLightingEffect.fromString(raw)
       }
     case "--lighting-effect-color1":
-      index += 1
-      if index < args.count {
-        lightingEffectColor1 = TartarusProLightingColor.fromHexString(args[index])
+      if let raw = nextValue() {
+        config.lightingEffectColor1 = TartarusProLightingColor.fromHexString(raw)
       }
     case "--lighting-effect-color2":
-      index += 1
-      if index < args.count {
-        lightingEffectColor2 = TartarusProLightingColor.fromHexString(args[index])
+      if let raw = nextValue() {
+        config.lightingEffectColor2 = TartarusProLightingColor.fromHexString(raw)
       }
     case "--lighting-effect-speed":
-      index += 1
-      if index < args.count, let value = Int(args[index]), (0...255).contains(value) {
-        lightingEffectSpeed = UInt8(value)
+      if let raw = nextValue(), let value = Int(raw), (0...255).contains(value) {
+        config.lightingEffectSpeed = UInt8(value)
       }
     default:
       break
@@ -234,75 +203,22 @@ func parseArgs(arguments: [String]) -> DaemonConfig {
     index += 1
   }
 
-  return DaemonConfig(
-    mappingPath: mappingPath,
-    profilesPath: profilesPath,
-    macrosPath: macrosPath,
-    enableOutput: enableOutput,
-    seize: seize,
-    blockNativeKeys: blockNativeKeys,
-    injectOnRelease: injectOnRelease,
-    logInputEvents: logInputEvents,
-    seizeFallback: seizeFallback,
-    enableLighting: enableLighting,
-    lightingBrightness: lightingBrightness,
-    lightingStaticColor: lightingStaticColor,
-    lightingEffect: lightingEffect,
-    lightingEffectColor1: lightingEffectColor1,
-    lightingEffectColor2: lightingEffectColor2,
-    lightingEffectSpeed: lightingEffectSpeed
-  )
+  return config
 }
 
-func defaultMappingURL() -> URL? {
+func defaultConfigURL(_ name: String, local: String) -> URL? {
   let fm = FileManager.default
   if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
     let path = appSupport.appendingPathComponent("Gehenna", isDirectory: true)
-      .appendingPathComponent("device-mapping.json")
+      .appendingPathComponent(name)
     if fm.fileExists(atPath: path.path) {
       return path
     }
   }
 
-  let local = URL(fileURLWithPath: "configs/tartarus-pro.windows-default.json")
-  if fm.fileExists(atPath: local.path) {
-    return local
-  }
-
-  return nil
-}
-
-func defaultProfilesURL() -> URL? {
-  let fm = FileManager.default
-  if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-    let path = appSupport.appendingPathComponent("Gehenna", isDirectory: true)
-      .appendingPathComponent("profiles.json")
-    if fm.fileExists(atPath: path.path) {
-      return path
-    }
-  }
-
-  let local = URL(fileURLWithPath: "configs/profiles.json")
-  if fm.fileExists(atPath: local.path) {
-    return local
-  }
-
-  return nil
-}
-
-func defaultMacrosURL() -> URL? {
-  let fm = FileManager.default
-  if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-    let path = appSupport.appendingPathComponent("Gehenna", isDirectory: true)
-      .appendingPathComponent("macros.json")
-    if fm.fileExists(atPath: path.path) {
-      return path
-    }
-  }
-
-  let local = URL(fileURLWithPath: "configs/macros.json")
-  if fm.fileExists(atPath: local.path) {
-    return local
+  let localURL = URL(fileURLWithPath: local)
+  if fm.fileExists(atPath: localURL.path) {
+    return localURL
   }
 
   return nil
@@ -314,26 +230,6 @@ func sudoInvokingUser(
 ) -> UnsafeMutablePointer<passwd>? {
   guard uid == 0, let sudoUser else { return nil }
   return getpwnam(sudoUser)
-}
-
-func statusFileURL() -> URL? {
-  let fm = FileManager.default
-  if let pw = sudoInvokingUser() {
-    let home = String(cString: pw.pointee.pw_dir)
-    let base = URL(fileURLWithPath: home)
-      .appendingPathComponent("Library", isDirectory: true)
-      .appendingPathComponent("Application Support", isDirectory: true)
-    let dir = base.appendingPathComponent("Gehenna", isDirectory: true)
-    try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-    return dir.appendingPathComponent("status.json")
-  }
-
-  guard let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-    return nil
-  }
-  let dir = appSupport.appendingPathComponent("Gehenna", isDirectory: true)
-  try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-  return dir.appendingPathComponent("status.json")
 }
 
 final class StatusPublisher {
@@ -389,7 +285,6 @@ public struct DaemonLiveState: Equatable, Sendable {
   public var lastEvent: String? = nil
   public var profileName: String? = nil
   public var showKeymapPopup: Bool = false
-  public var lastKeymapPopupToken: Int = 0
 
   public init() {}
 
@@ -399,9 +294,6 @@ public struct DaemonLiveState: Equatable, Sendable {
     lastEvent = status.lastEvent
     profileName = status.profileName
     showKeymapPopup = status.keymapPopupVisible
-    if let token = status.keymapPopupToken, token > lastKeymapPopupToken {
-      lastKeymapPopupToken = token
-    }
   }
 
   public mutating func reset() {
@@ -609,9 +501,6 @@ func startStatusServer(publisher: StatusPublisher) -> DispatchSourceRead? {
       var len: socklen_t = socklen_t(MemoryLayout<sockaddr>.size)
       let client = accept(fd, &addr, &len)
       if client < 0 {
-        if errno == EWOULDBLOCK || errno == EAGAIN {
-          break
-        }
         break
       }
       publisher.addClient(client)
@@ -659,14 +548,14 @@ public struct DaemonControlRequest: Codable {
 
   public init(
     command: String,
-    staticColorHex: String?,
-    brightness: Int?,
-    layer: Int?,
-    effect: String?,
-    effectColorHex1: String?,
-    effectColorHex2: String?,
-    effectSpeed: Int?,
-    readback: Bool?
+    staticColorHex: String? = nil,
+    brightness: Int? = nil,
+    layer: Int? = nil,
+    effect: String? = nil,
+    effectColorHex1: String? = nil,
+    effectColorHex2: String? = nil,
+    effectSpeed: Int? = nil,
+    readback: Bool? = nil
   ) {
     self.command = command
     self.staticColorHex = staticColorHex
@@ -756,9 +645,6 @@ func startActiveAppServer(
       var len: socklen_t = socklen_t(MemoryLayout<sockaddr>.size)
       let client = accept(fd, &addr, &len)
       if client < 0 {
-        if errno == EWOULDBLOCK || errno == EAGAIN {
-          break
-        }
         break
       }
       let data = readClientMessage(client)
@@ -840,9 +726,6 @@ func startControlServer(
       var len: socklen_t = socklen_t(MemoryLayout<sockaddr>.size)
       let client = accept(fd, &addr, &len)
       if client < 0 {
-        if errno == EWOULDBLOCK || errno == EAGAIN {
-          break
-        }
         break
       }
 
@@ -923,7 +806,7 @@ func loadMapping(config: DaemonConfig) throws -> DeviceMapping {
   if let mappingPath = config.mappingPath {
     return try JSONConfigLoader.load(DeviceMapping.self, from: URL(fileURLWithPath: mappingPath), kind: "Mapping")
   }
-  if let url = defaultMappingURL() {
+  if let url = defaultConfigURL("device-mapping.json", local: "configs/tartarus-pro.windows-default.json") {
     return try JSONConfigLoader.load(DeviceMapping.self, from: url, kind: "Mapping")
   }
 
@@ -934,7 +817,7 @@ func loadProfiles(config: DaemonConfig) throws -> ProfilesConfig {
   if let profilesPath = config.profilesPath {
     return try JSONConfigLoader.load(ProfilesConfig.self, from: URL(fileURLWithPath: profilesPath), kind: "Profiles")
   }
-  if let url = defaultProfilesURL() {
+  if let url = defaultConfigURL("profiles.json", local: "configs/profiles.json") {
     return try JSONConfigLoader.load(ProfilesConfig.self, from: url, kind: "Profiles")
   }
 
@@ -945,7 +828,7 @@ func loadMacros(config: DaemonConfig) throws -> MacroLibrary {
   if let macrosPath = config.macrosPath {
     return try JSONConfigLoader.load(MacroLibrary.self, from: URL(fileURLWithPath: macrosPath), kind: "Macros")
   }
-  if let url = defaultMacrosURL() {
+  if let url = defaultConfigURL("macros.json", local: "configs/macros.json") {
     return try JSONConfigLoader.load(MacroLibrary.self, from: url, kind: "Macros")
   }
 
@@ -1129,8 +1012,9 @@ extension EventInjecting {
   }
 }
 
+public let daemonEventSourceTag: Int64 = 0x4745484E
+
 final class EventInjector: EventInjecting, @unchecked Sendable {
-  static let sourceTag: Int64 = 0x4745484E
   private let source = CGEventSource(stateID: .hidSystemState)
 
   func sendKey(usage: Int, modifiers: [HIDModifier]?, isDown: Bool) {
@@ -1153,7 +1037,7 @@ final class EventInjector: EventInjecting, @unchecked Sendable {
 
     event.flags = cgFlags(forUsage: usage, modifiers: modifiers, isDown: isDown)
     event.setIntegerValueField(.keyboardEventAutorepeat, value: isRepeat ? 1 : 0)
-    event.setIntegerValueField(.eventSourceUserData, value: EventInjector.sourceTag)
+    event.setIntegerValueField(.eventSourceUserData, value: daemonEventSourceTag)
     event.post(tap: .cghidEventTap)
   }
 
@@ -1182,7 +1066,7 @@ final class EventInjector: EventInjecting, @unchecked Sendable {
     if !flags.isEmpty {
       event.flags = flags
     }
-    event.setIntegerValueField(.eventSourceUserData, value: EventInjector.sourceTag)
+    event.setIntegerValueField(.eventSourceUserData, value: daemonEventSourceTag)
     event.post(tap: .cghidEventTap)
   }
 }
@@ -1821,10 +1705,8 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   var connectionTracker = DeviceConnectionTracker<UInt>()
   var inputListeners: [HIDInputListener] = []
   var valueListeners: [HIDValueListener] = []
-  var openedLightingDeviceKeys: Set<String> = []
   var previousKeys: [Int: Set<InputKey>] = [:]
   var previousModifiers: [Int: Set<HIDModifier>] = [:]
-  // currentLayer/layerHoldActive initialized above for status reporting.
   let injector = EventInjector()
   let macroRunner = MacroRunner(injector: injector)
   let dispatcher = ActionDispatcher(
@@ -2130,8 +2012,9 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
         return DaemonControlResponse(ok: false, message: "Failed to read back static color.", readbackHex: nil)
       }
       if let color = TartarusProLightingProtocol.parseStaticColor(from: response) {
-        readbackHex = String(format: "%02X%02X%02X", color.r, color.g, color.b)
-        summary.append("readback=\(readbackHex ?? "unknown") status=\(response.first ?? 0)")
+        let hex = String(format: "%02X%02X%02X", color.r, color.g, color.b)
+        readbackHex = hex
+        summary.append("readback=\(hex) status=\(response.first ?? 0)")
       } else {
         summary.append("readback parse failed status=\(response.first ?? 0)")
       }
@@ -2156,22 +2039,6 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
 
   func effectiveLayer() -> Int {
     layerState.effectiveLayer
-  }
-
-  func handleAxisAction(inputId: String, value: Int) {
-    let (profilesConfig, macroLookup) = runtime.snapshot()
-    let bundleId = activeAppState.get()
-    guard enableOutput else {
-      return
-    }
-    let profile = resolveProfile(config: profilesConfig, bundleId: bundleId)
-    dispatcher.handleAxisAction(
-      inputId: inputId,
-      value: value,
-      layer: effectiveLayer(),
-      profile: profile,
-      macroLookup: macroLookup
-    )
   }
 
   func handleAction(inputId: String, state: String) {
@@ -2224,7 +2091,6 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     }
     inputListeners.removeAll()
     valueListeners.removeAll()
-    openedLightingDeviceKeys.removeAll()
     dispatcher.stopKeyRepeat()
     previousKeys.removeAll()
     previousModifiers.removeAll()
@@ -2466,7 +2332,6 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
         let featureIds = device.reportIDs(for: .feature)
         if !featureIds.isEmpty {
           lightingTransports.append(listener)
-          openedLightingDeviceKeys.insert(lightingDeviceKey(device))
         }
         inputListeners.append(listener)
         startedInputListenerCount += 1
@@ -2478,6 +2343,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     }
 
     if config.enableLighting && lightingTransports.isEmpty {
+      var openedLightingDeviceKeys: Set<String> = []
       for device in devices {
         let deviceKey = lightingDeviceKey(device)
         guard !openedLightingDeviceKeys.contains(deviceKey) else {
