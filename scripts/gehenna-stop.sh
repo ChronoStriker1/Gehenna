@@ -15,4 +15,4 @@ if [ "$(/usr/bin/id -u)" -ne 0 ]; then
   fi
 fi
 
-exec /usr/bin/pkill -f GehennaDaemon
+exec /usr/bin/pkill -f 'gehenna-daemon-mode|GehennaDaemon'

@@ -401,6 +401,66 @@ final class StatusPublisher {
   }
 }
 
+enum DaemonError: Error, LocalizedError {
+  case alreadyRunning
+
+  var errorDescription: String? {
+    switch self {
+    case .alreadyRunning:
+      return "Another Gehenna daemon instance is already running."
+    }
+  }
+}
+
+func daemonLockPath(
+  uid: uid_t = getuid(),
+  sudoUser: String? = ProcessInfo.processInfo.environment["SUDO_USER"]
+) -> String {
+  if let pw = sudoInvokingUser(uid: uid, sudoUser: sudoUser) {
+    return "/var/tmp/gehenna-daemon-\(pw.pointee.pw_uid).lock"
+  }
+  return "/var/tmp/gehenna-daemon-\(uid).lock"
+}
+
+final class SingleInstanceLock {
+  private var fd: Int32 = -1
+
+  static func acquire(at path: String = daemonLockPath()) -> SingleInstanceLock? {
+    let fd = open(path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+    guard fd >= 0 else {
+      return nil
+    }
+    if let pw = sudoInvokingUser() {
+      _ = fchown(fd, pw.pointee.pw_uid, pw.pointee.pw_gid)
+    }
+    guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+      close(fd)
+      return nil
+    }
+    _ = ftruncate(fd, 0)
+    let pidString = "\(getpid())\n"
+    _ = pidString.withCString { ptr in
+      write(fd, ptr, strlen(ptr))
+    }
+    let lock = SingleInstanceLock()
+    lock.fd = fd
+    return lock
+  }
+
+  func release() {
+    guard fd >= 0 else {
+      return
+    }
+    _ = flock(fd, LOCK_UN)
+    close(fd)
+    fd = -1
+  }
+
+  deinit {
+    release()
+  }
+}
+
 func statusSocketPath() -> String {
   if let pw = sudoInvokingUser() {
     let uid = pw.pointee.pw_uid
@@ -1495,6 +1555,13 @@ func buildLookup(mapping: DeviceMapping) -> [InputKey: String] {
 }
 
 func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: MacroLibrary, config: DaemonConfig) throws {
+  guard let instanceLock = SingleInstanceLock.acquire() else {
+    throw DaemonError.alreadyRunning
+  }
+  defer {
+    instanceLock.release()
+  }
+
   let lookup = buildLookup(mapping: mapping)
   let mappedUsages: Set<Int> = Set(
     mapping.inputs.values.compactMap { input in

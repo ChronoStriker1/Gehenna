@@ -113,8 +113,9 @@ fi
 /bin/chmod 755 "$LOG_DIR" 2>/dev/null || true
 /bin/chmod 664 "$LOG_FILE" 2>/dev/null || true
 
-if /usr/bin/pgrep -f GehennaDaemon >/dev/null 2>&1; then
-  /usr/bin/pkill -f GehennaDaemon || true
+DAEMON_PATTERN='gehenna-daemon-mode|GehennaDaemon'
+if /usr/bin/pgrep -f "$DAEMON_PATTERN" >/dev/null 2>&1; then
+  /usr/bin/pkill -f "$DAEMON_PATTERN" || true
   sleep 0.2
 fi
 
