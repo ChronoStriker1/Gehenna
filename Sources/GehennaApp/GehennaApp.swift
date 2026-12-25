@@ -2096,37 +2096,16 @@ struct KeymapPopupView: View {
        let match = config.profiles.first(where: { $0.name == name }) {
       return match
     }
-    if let activeId = config.activeProfileId,
-       let active = config.profiles.first(where: { $0.id == activeId }) {
-      return active
-    }
-    return config.profiles.first
+    return resolveProfile(config: config, bundleId: controller.activeBundleId)
   }
 
   private func actionDescription(for keyId: String) -> String {
-    guard let profile = currentProfile(),
-          let layer = profile.layers[String(controller.currentLayer)],
-          let action = layer[keyId] else {
-      return "Unassigned"
-    }
-    switch action.type {
-    case .disabled:
-      return "Disabled"
-    case .key:
-      let mods = (action.modifiers ?? []).map(\.rawValue).joined(separator: "+")
-      if mods.isEmpty {
-        return "Key \(action.keyCode ?? 0)"
-      }
-      return "\(mods)+\(action.keyCode ?? 0)"
-    case .macro:
-      if let id = action.macroId, let macro = macrosLookup[id] {
-        return macro.name
-      }
-      return "Macro"
-    case .scroll:
-      let mult = action.scrollMultiplier ?? 1
-      return "Scroll x\(mult)"
-    }
+    keymapPopupActionDescription(
+      profile: currentProfile(),
+      layer: controller.currentLayer,
+      inputId: keyId,
+      macrosLookup: macrosLookup
+    )
   }
 
   private var extraInputs: [String] {

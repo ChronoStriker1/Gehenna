@@ -907,7 +907,7 @@ func readClientMessage(_ client: Int32) -> Data {
   }
 }
 
-func resolveProfile(config: ProfilesConfig?, bundleId: String?) -> LayeredProfile? {
+public func resolveProfile(config: ProfilesConfig?, bundleId: String?) -> LayeredProfile? {
   guard let config else { return nil }
   if let bundleId,
      let perApp = config.profiles.first(where: { $0.perAppBundleId == bundleId }) {
@@ -960,7 +960,7 @@ func loadMacros(config: DaemonConfig) throws -> MacroLibrary {
   return MacroLibrary(macros: [])
 }
 
-func resolveAction(profile: LayeredProfile, layer: Int, inputId: String) -> Action? {
+public func resolveAction(profile: LayeredProfile, layer: Int, inputId: String) -> Action? {
   if let action = profile.layers["\(layer)"]?[inputId] {
     return action
   }
@@ -968,6 +968,42 @@ func resolveAction(profile: LayeredProfile, layer: Int, inputId: String) -> Acti
     return fallback
   }
   return nil
+}
+
+public func keymapPopupActionDescription(
+  profile: LayeredProfile?,
+  layer: Int,
+  inputId: String,
+  macrosLookup: [UUID: Macro]
+) -> String {
+  guard let profile,
+        let action = resolveAction(profile: profile, layer: layer, inputId: inputId) else {
+    return "Unassigned"
+  }
+  switch action.type {
+  case .disabled:
+    return "Disabled"
+  case .key:
+    guard let keyCode = action.keyCode else {
+      return "Unassigned"
+    }
+    let mods = (action.modifiers ?? []).map(\.rawValue).joined(separator: "+")
+    if mods.isEmpty {
+      return "Key \(keyCode)"
+    }
+    return "\(mods)+\(keyCode)"
+  case .macro:
+    guard let id = action.macroId, let macro = macrosLookup[id] else {
+      return "Unassigned"
+    }
+    return macro.name
+  case .scroll:
+    guard inputId == "wheel.scroll" || inputId == "wheel.up" || inputId == "wheel.down" else {
+      return "Unassigned"
+    }
+    let mult = action.scrollMultiplier ?? 1
+    return "Scroll x\(mult)"
+  }
 }
 
 struct HeldInputs {
