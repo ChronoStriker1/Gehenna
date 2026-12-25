@@ -20,7 +20,7 @@ public struct MacroStep: Sendable, Codable, Equatable {
   }
 }
 
-public struct Macro: Sendable, Codable, Equatable {
+public struct Macro: Sendable, Codable, Equatable, Identifiable {
   public let id: UUID
   public let name: String
   public let group: String?

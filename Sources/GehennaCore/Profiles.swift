@@ -3,9 +3,9 @@ import Foundation
 public struct LayeredProfile: Sendable, Codable, Equatable {
   public let id: UUID
   public let name: String
-  public let perAppBundleId: String?
-  public let dpadMode: DPadMode?
-  public let layers: [String: [String: Action]]
+  public var perAppBundleId: String?
+  public var dpadMode: DPadMode?
+  public var layers: [String: [String: Action]]
 
   public init(
     id: UUID,

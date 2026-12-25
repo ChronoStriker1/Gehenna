@@ -1166,6 +1166,83 @@ struct LightingView: View {
 
 }
 
+private func configFileURL(_ fileName: String) -> URL {
+  let fm = FileManager.default
+  if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+    return appSupport.appendingPathComponent("Gehenna", isDirectory: true)
+      .appendingPathComponent(fileName)
+  }
+  return repoRoot().appendingPathComponent("configs/\(fileName)")
+}
+
+private func ensureConfigFile(_ fileName: String) -> URL {
+  let url = configFileURL(fileName)
+  let fm = FileManager.default
+  if fm.fileExists(atPath: url.path) {
+    return url
+  }
+  let fallback = repoRoot().appendingPathComponent("configs/\(fileName)")
+  if fm.fileExists(atPath: fallback.path) {
+    if url.path != fallback.path {
+      try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      if !fm.fileExists(atPath: url.path) {
+        try? fm.copyItem(at: fallback, to: url)
+      }
+      if fm.fileExists(atPath: url.path) {
+        return url
+      }
+    }
+    return fallback
+  }
+  return url
+}
+
+private func existingConfigFileURL(_ fileName: String) -> URL {
+  let fm = FileManager.default
+  if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+    let path = appSupport.appendingPathComponent("Gehenna", isDirectory: true)
+      .appendingPathComponent(fileName)
+    if fm.fileExists(atPath: path.path) {
+      return path
+    }
+  }
+  return repoRoot().appendingPathComponent("configs/\(fileName)")
+}
+
+private func extraInputLabel(_ keyId: String) -> String {
+  switch keyId {
+  case "wheel.scroll": return "Wheel Scroll"
+  case "wheel.up": return "Wheel Up"
+  case "wheel.down": return "Wheel Down"
+  case "wheel.click": return "Wheel Click"
+  default: return keyId
+  }
+}
+
+private func dpadGridView<Cell: View>(
+  showDiagonals: Bool,
+  @ViewBuilder cell: @escaping (String) -> Cell
+) -> some View {
+  let rows: [[String?]] = [
+    [showDiagonals ? "dpad.up_left" : nil, "dpad.up", showDiagonals ? "dpad.up_right" : nil],
+    ["dpad.left", nil, "dpad.right"],
+    [showDiagonals ? "dpad.down_left" : nil, "dpad.down", showDiagonals ? "dpad.down_right" : nil]
+  ]
+  return VStack(spacing: 8) {
+    ForEach(0..<rows.count, id: \.self) { row in
+      HStack(spacing: 8) {
+        ForEach(0..<rows[row].count, id: \.self) { col in
+          if let keyId = rows[row][col] {
+            cell(keyId)
+          } else {
+            Color.clear.frame(width: 86, height: 50)
+          }
+        }
+      }
+    }
+  }
+}
+
 struct KeymapView: View {
   private let controller = DaemonController.shared
   @State private var layoutRows: [[String]] = []
@@ -1324,24 +1401,8 @@ struct KeymapView: View {
   }
 
   private func dpadGrid() -> some View {
-    let showDiagonals = selectedDpadMode == .eightWay
-    let rows: [[String?]] = [
-      [showDiagonals ? "dpad.up_left" : nil, "dpad.up", showDiagonals ? "dpad.up_right" : nil],
-      ["dpad.left", nil, "dpad.right"],
-      [showDiagonals ? "dpad.down_left" : nil, "dpad.down", showDiagonals ? "dpad.down_right" : nil]
-    ]
-    return VStack(spacing: 8) {
-      ForEach(0..<rows.count, id: \.self) { row in
-        HStack(spacing: 8) {
-          ForEach(0..<rows[row].count, id: \.self) { col in
-            if let keyId = rows[row][col] {
-              keyButton(keyId: keyId, width: 86, height: 50)
-            } else {
-              Color.clear.frame(width: 86, height: 50)
-            }
-          }
-        }
-      }
+    dpadGridView(showDiagonals: selectedDpadMode == .eightWay) { keyId in
+      keyButton(keyId: keyId, width: 86, height: 50)
     }
   }
 
@@ -1442,8 +1503,7 @@ struct KeymapView: View {
   }
 
   private func loadProfiles() {
-    let url = profilesURL()
-    let resolved = ensureProfilesFile(at: url)
+    let resolved = ensureConfigFile("profiles.json")
     do {
       let config = try JSONConfigLoader.load(ProfilesConfig.self, from: resolved, kind: "Profiles")
       profilesConfig = config
@@ -1457,39 +1517,8 @@ struct KeymapView: View {
     }
   }
 
-  private func profilesURL() -> URL {
-    let fm = FileManager.default
-    if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-      let path = appSupport.appendingPathComponent("Gehenna", isDirectory: true)
-        .appendingPathComponent("profiles.json")
-      return path
-    }
-    return repoRoot().appendingPathComponent("configs/profiles.json")
-  }
-
-  private func ensureProfilesFile(at url: URL) -> URL {
-    let fm = FileManager.default
-    if fm.fileExists(atPath: url.path) {
-      return url
-    }
-    let fallback = repoRoot().appendingPathComponent("configs/profiles.json")
-    if fm.fileExists(atPath: fallback.path) {
-      if url.path != fallback.path {
-        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if !fm.fileExists(atPath: url.path) {
-          try? fm.copyItem(at: fallback, to: url)
-        }
-        if fm.fileExists(atPath: url.path) {
-          return url
-        }
-      }
-      return fallback
-    }
-    return url
-  }
-
   private func writeProfiles(_ config: ProfilesConfig) -> Bool {
-    let url = profilesURL()
+    let url = configFileURL("profiles.json")
     do {
       try JSONConfigLoader.save(config, to: url)
       profilesStatus = "Profiles: saved"
@@ -1524,59 +1553,43 @@ struct KeymapView: View {
     selectedDpadMode = profile.dpadMode ?? .fourWay
   }
 
-  private func updatePerAppBundleId() {
-    guard var config = profilesConfig,
-          let selected = selectedProfileId else {
-      return
+  @discardableResult
+  private func updateSelectedProfile(
+    status: String? = nil,
+    change: (inout LayeredProfile) -> Void
+  ) -> Bool {
+    guard let config = profilesConfig,
+          let index = config.profiles.firstIndex(where: { $0.id == selectedProfileId }) else {
+      return false
     }
-    let trimmed = perAppBundleId.trimmingCharacters(in: .whitespacesAndNewlines)
-    let newValue = trimmed.isEmpty ? nil : trimmed
-    let updated = config.profiles.map { profile -> LayeredProfile in
-      guard profile.id == selected else { return profile }
-      return LayeredProfile(
-        id: profile.id,
-        name: profile.name,
-        perAppBundleId: newValue,
-        dpadMode: profile.dpadMode,
-        layers: profile.layers
-      )
-    }
-    config = ProfilesConfig(
+    var profiles = config.profiles
+    change(&profiles[index])
+    let updated = ProfilesConfig(
       version: config.version,
       activeProfileId: config.activeProfileId,
-      profiles: updated
+      profiles: profiles
     )
-    guard writeProfiles(config) else { return }
-    profilesConfig = config
-    profilesStatus = "Profiles: app link saved"
-    perAppStatus = "Saved per-app bundle id."
+    guard writeProfiles(updated) else { return false }
+    profilesConfig = updated
+    if let status {
+      profilesStatus = status
+    }
     controller.reloadConfigs()
+    return true
+  }
+
+  private func updatePerAppBundleId() {
+    let trimmed = perAppBundleId.trimmingCharacters(in: .whitespacesAndNewlines)
+    let newValue = trimmed.isEmpty ? nil : trimmed
+    if updateSelectedProfile(status: "Profiles: app link saved", change: { $0.perAppBundleId = newValue }) {
+      perAppStatus = "Saved per-app bundle id."
+    }
   }
 
   private func updateDpadMode() {
-    guard var config = profilesConfig,
-          let selected = selectedProfileId else {
-      return
+    updateSelectedProfile(status: "Profiles: D-Pad saved") {
+      $0.dpadMode = selectedDpadMode
     }
-    let updated = config.profiles.map { profile -> LayeredProfile in
-      guard profile.id == selected else { return profile }
-      return LayeredProfile(
-        id: profile.id,
-        name: profile.name,
-        perAppBundleId: profile.perAppBundleId,
-        dpadMode: selectedDpadMode,
-        layers: profile.layers
-      )
-    }
-    config = ProfilesConfig(
-      version: config.version,
-      activeProfileId: config.activeProfileId,
-      profiles: updated
-    )
-    guard writeProfiles(config) else { return }
-    profilesConfig = config
-    profilesStatus = "Profiles: D-Pad saved"
-    controller.reloadConfigs()
   }
 
   private func createProfile() {
@@ -1614,25 +1627,13 @@ struct KeymapView: View {
   }
 
   private func loadMacros() {
-    let url = macrosURL()
+    let url = existingConfigFileURL("macros.json")
     do {
       let library = try JSONConfigLoader.load(MacroLibrary.self, from: url, kind: "Macros")
       macrosLookup = library.lookupById()
     } catch {
       // leave lookup empty if missing
     }
-  }
-
-  private func macrosURL() -> URL {
-    let fm = FileManager.default
-    if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-      let path = appSupport.appendingPathComponent("Gehenna", isDirectory: true)
-        .appendingPathComponent("macros.json")
-      if fm.fileExists(atPath: path.path) {
-        return path
-      }
-    }
-    return repoRoot().appendingPathComponent("configs/macros.json")
   }
 
   private func actionDescription(for keyId: String) -> String {
@@ -1662,44 +1663,6 @@ struct KeymapView: View {
     }
   }
 
-  private var extraInputs: [String] {
-    let diagonals: [String] = {
-      if selectedDpadMode == .eightWay {
-        return ["dpad.up_left", "dpad.up_right", "dpad.down_left", "dpad.down_right"]
-      }
-      return []
-    }()
-    return [
-      "dpad.up",
-      "dpad.down",
-      "dpad.left",
-      "dpad.right",
-    ] + diagonals + [
-      "wheel.scroll",
-      "wheel.up",
-      "wheel.down",
-      "wheel.click",
-    ]
-  }
-
-  private func extraInputLabel(_ keyId: String) -> String {
-    switch keyId {
-    case "dpad.up": return "D-Pad Up"
-    case "dpad.down": return "D-Pad Down"
-    case "dpad.left": return "D-Pad Left"
-    case "dpad.right": return "D-Pad Right"
-    case "dpad.up_left": return "D-Pad Up-Left"
-    case "dpad.up_right": return "D-Pad Up-Right"
-    case "dpad.down_left": return "D-Pad Down-Left"
-    case "dpad.down_right": return "D-Pad Down-Right"
-    case "wheel.scroll": return "Wheel Scroll"
-    case "wheel.up": return "Wheel Up"
-    case "wheel.down": return "Wheel Down"
-    case "wheel.click": return "Wheel Click"
-    default: return keyId
-    }
-  }
-
   private func beginEdit(keyId: String) {
     editingKeyId = keyId
     if let profile = currentProfile(),
@@ -1713,29 +1676,9 @@ struct KeymapView: View {
   }
 
   private func applyAction(_ action: Action, for keyId: String) {
-    guard var config = profilesConfig,
-          let profileIndex = config.profiles.firstIndex(where: { $0.id == selectedProfileId }) else {
-      return
+    if updateSelectedProfile(change: { $0.layers[selectedLayer, default: [:]][keyId] = action }) {
+      showEditor = false
     }
-    var profile = config.profiles[profileIndex]
-    var layer = profile.layers[selectedLayer] ?? [:]
-    layer[keyId] = action
-    var layers = profile.layers
-    layers[selectedLayer] = layer
-    profile = LayeredProfile(
-      id: profile.id,
-      name: profile.name,
-      perAppBundleId: profile.perAppBundleId,
-      dpadMode: profile.dpadMode,
-      layers: layers
-    )
-    var profiles = config.profiles
-    profiles[profileIndex] = profile
-    config = ProfilesConfig(version: config.version, activeProfileId: config.activeProfileId, profiles: profiles)
-    guard writeProfiles(config) else { return }
-    profilesConfig = config
-    DaemonController.shared.reloadConfigs()
-    showEditor = false
   }
 
   private func setActiveProfile() {
@@ -1859,80 +1802,21 @@ struct KeymapPopupView: View {
   }
 
   private func popupDpadGrid(showDiagonals: Bool) -> some View {
-    let rows: [[String?]] = [
-      [showDiagonals ? "dpad.up_left" : nil, "dpad.up", showDiagonals ? "dpad.up_right" : nil],
-      ["dpad.left", nil, "dpad.right"],
-      [showDiagonals ? "dpad.down_left" : nil, "dpad.down", showDiagonals ? "dpad.down_right" : nil]
-    ]
-    return VStack(spacing: 8) {
-      ForEach(0..<rows.count, id: \.self) { row in
-        HStack(spacing: 8) {
-          ForEach(0..<rows[row].count, id: \.self) { col in
-            if let keyId = rows[row][col] {
-              popupKeyCell(keyId: keyId, width: 86, height: 50)
-            } else {
-              Color.clear.frame(width: 86, height: 50)
-            }
-          }
-        }
-      }
+    dpadGridView(showDiagonals: showDiagonals) { keyId in
+      popupKeyCell(keyId: keyId, width: 86, height: 50)
     }
   }
 
   private func loadProfiles() {
-    let url = profilesURL()
-    let resolved = ensureProfilesFile(at: url)
+    let resolved = ensureConfigFile("profiles.json")
     profilesConfig = try? JSONConfigLoader.load(ProfilesConfig.self, from: resolved, kind: "Profiles")
   }
 
   private func loadMacros() {
-    let url = macrosURL()
+    let url = existingConfigFileURL("macros.json")
     if let library = try? JSONConfigLoader.load(MacroLibrary.self, from: url, kind: "Macros") {
       macrosLookup = library.lookupById()
     }
-  }
-
-  private func profilesURL() -> URL {
-    let fm = FileManager.default
-    if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-      let path = appSupport.appendingPathComponent("Gehenna", isDirectory: true)
-        .appendingPathComponent("profiles.json")
-      return path
-    }
-    return repoRoot().appendingPathComponent("configs/profiles.json")
-  }
-
-  private func ensureProfilesFile(at url: URL) -> URL {
-    let fm = FileManager.default
-    if fm.fileExists(atPath: url.path) {
-      return url
-    }
-    let fallback = repoRoot().appendingPathComponent("configs/profiles.json")
-    if fm.fileExists(atPath: fallback.path) {
-      if url.path != fallback.path {
-        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if !fm.fileExists(atPath: url.path) {
-          try? fm.copyItem(at: fallback, to: url)
-        }
-        if fm.fileExists(atPath: url.path) {
-          return url
-        }
-      }
-      return fallback
-    }
-    return url
-  }
-
-  private func macrosURL() -> URL {
-    let fm = FileManager.default
-    if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-      let path = appSupport.appendingPathComponent("Gehenna", isDirectory: true)
-        .appendingPathComponent("macros.json")
-      if fm.fileExists(atPath: path.path) {
-        return path
-      }
-    }
-    return repoRoot().appendingPathComponent("configs/macros.json")
   }
 
   private func currentProfile() -> LayeredProfile? {
@@ -1951,41 +1835,6 @@ struct KeymapPopupView: View {
       inputId: keyId,
       macrosLookup: macrosLookup
     )
-  }
-
-  private var extraInputs: [String] {
-    let diagonals: [String] = popupShowDiagonals
-      ? ["dpad.up_left", "dpad.up_right", "dpad.down_left", "dpad.down_right"]
-      : []
-    return [
-      "dpad.up",
-      "dpad.down",
-      "dpad.left",
-      "dpad.right",
-    ] + diagonals + [
-      "wheel.scroll",
-      "wheel.up",
-      "wheel.down",
-      "wheel.click",
-    ]
-  }
-
-  private func extraInputLabel(_ keyId: String) -> String {
-    switch keyId {
-    case "dpad.up": return "D-Pad Up"
-    case "dpad.down": return "D-Pad Down"
-    case "dpad.left": return "D-Pad Left"
-    case "dpad.right": return "D-Pad Right"
-    case "dpad.up_left": return "D-Pad Up-Left"
-    case "dpad.up_right": return "D-Pad Up-Right"
-    case "dpad.down_left": return "D-Pad Down-Left"
-    case "dpad.down_right": return "D-Pad Down-Right"
-    case "wheel.scroll": return "Wheel Scroll"
-    case "wheel.up": return "Wheel Up"
-    case "wheel.down": return "Wheel Down"
-    case "wheel.click": return "Wheel Click"
-    default: return keyId
-    }
   }
 }
 
@@ -2130,7 +1979,6 @@ final class MacroRecorder: ObservableObject {
   private var tap: CFMachPort?
   private var source: CFRunLoopSource?
   private var lastTimestamp: CFAbsoluteTime?
-  private static let injectorSourceTag: Int64 = 0x4745484E
 
   func start() -> Bool {
     guard !isRecording else { return true }
@@ -2199,7 +2047,7 @@ final class MacroRecorder: ObservableObject {
     }
 
     let sourceTag = event.getIntegerValueField(.eventSourceUserData)
-    if sourceTag == MacroRecorder.injectorSourceTag {
+    if sourceTag == daemonEventSourceTag {
       return Unmanaged.passUnretained(event)
     }
 
@@ -2240,37 +2088,6 @@ final class MacroRecorder: ObservableObject {
     if flags.contains(.maskCommand) { modifiers.append(.leftGUI) }
     return modifiers
   }
-
-  private func normalizedModifiers(_ modifiers: [HIDModifier]) -> [HIDModifier] {
-    let order: [HIDModifier] = [
-      .leftControl,
-      .leftShift,
-      .leftAlt,
-      .leftGUI,
-      .rightControl,
-      .rightShift,
-      .rightAlt,
-      .rightGUI
-    ]
-    return modifiers.sorted {
-      (order.firstIndex(of: $0) ?? Int.max) < (order.firstIndex(of: $1) ?? Int.max)
-    }
-  }
-}
-
-private struct MacroEditSession: Identifiable {
-  let id: UUID
-  let macro: Macro
-
-  init(macro: Macro) {
-    id = macro.id
-    self.macro = macro
-  }
-}
-
-private struct MacroDeletePrompt: Identifiable {
-  let id: UUID
-  let name: String
 }
 
 private struct GroupDeletePrompt: Identifiable {
@@ -2331,19 +2148,13 @@ private struct EditableMacroStep: Identifiable {
       guard let usage = parsedUsage else {
         return nil
       }
-      let orderedModifiers = modifiersSelection.sorted {
-        (modifierOrder.firstIndex(of: $0) ?? Int.max) < (modifierOrder.firstIndex(of: $1) ?? Int.max)
-      }
+      let orderedModifiers = HIDModifier.allCases.filter(modifiersSelection.contains)
       return MacroStep(
         type: type,
         keyCode: usage,
         modifiers: orderedModifiers.isEmpty ? nil : orderedModifiers
       )
     }
-  }
-
-  private var modifierOrder: [HIDModifier] {
-    [.leftControl, .leftShift, .leftAlt, .leftGUI, .rightControl, .rightShift, .rightAlt, .rightGUI]
   }
 
   func keySignatureMatches(_ other: EditableMacroStep) -> Bool {
@@ -2465,7 +2276,7 @@ struct MacroEditorSheet: View {
         }
         Button("Save") {
           let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-          guard !trimmedName.isEmpty, let rebuiltSteps = rebuiltMacroSteps() else {
+          guard let rebuiltSteps = rebuiltMacroSteps() else {
             return
           }
           onSave(
@@ -2547,7 +2358,7 @@ struct MacroEditorSheet: View {
           .textFieldStyle(.roundedBorder)
           .frame(width: 80)
           if let usage = steps[index].parsedUsage {
-            Text(readableKeyLabel(forUsage: usage))
+            Text(HIDKeyMap.keyName(forUsage: UInt8(usage)))
               .foregroundStyle(.secondary)
               .font(.system(.footnote, design: .monospaced))
           } else {
@@ -2679,9 +2490,6 @@ struct MacroEditorSheet: View {
   }
 
   private func moveStep(from source: Int, to destination: Int) {
-    guard source != destination, destination >= 0, destination < steps.count else {
-      return
-    }
     let step = steps.remove(at: source)
     steps.insert(step, at: destination)
   }
@@ -2698,42 +2506,6 @@ struct MacroEditorSheet: View {
     case .rightGUI: return "RCmd"
     }
   }
-
-  private func readableKeyLabel(forUsage usage: Int) -> String {
-    switch usage {
-    case 0x04...0x1D:
-      let scalarValue = 65 + (usage - 0x04)
-      return String(Character(UnicodeScalar(scalarValue)!))
-    case 0x1E...0x26:
-      return String(usage - 0x1D)
-    case 0x27:
-      return "0"
-    case 0x28: return "Enter"
-    case 0x29: return "Esc"
-    case 0x2A: return "Backspace"
-    case 0x2B: return "Tab"
-    case 0x2C: return "Space"
-    case 0x2D: return "-"
-    case 0x2E: return "="
-    case 0x2F: return "["
-    case 0x30: return "]"
-    case 0x31: return "\\"
-    case 0x33: return ";"
-    case 0x34: return "'"
-    case 0x35: return "`"
-    case 0x36: return ","
-    case 0x37: return "."
-    case 0x38: return "/"
-    case 0x3A...0x45:
-      return "F\(usage - 0x39)"
-    case 0x4F: return "Right"
-    case 0x50: return "Left"
-    case 0x51: return "Down"
-    case 0x52: return "Up"
-    default:
-      return "?"
-    }
-  }
 }
 
 struct MacrosView: View {
@@ -2745,8 +2517,8 @@ struct MacrosView: View {
   @State private var newMacroName = ""
   @State private var showCreateGroupSheet = false
   @State private var newGroupName = ""
-  @State private var editSession: MacroEditSession? = nil
-  @State private var deletePrompt: MacroDeletePrompt? = nil
+  @State private var editSession: Macro? = nil
+  @State private var deletePrompt: Macro? = nil
   @State private var groupDeletePrompt: GroupDeletePrompt? = nil
   @State private var expandedGroups: Set<String> = []
   @State private var isUngroupedExpanded = false
@@ -2899,9 +2671,9 @@ struct MacrosView: View {
       .padding(20)
       .frame(width: 420)
     }
-    .sheet(item: $editSession) { session in
+    .sheet(item: $editSession) { macro in
       MacroEditorSheet(
-        macro: session.macro,
+        macro: macro,
         availableGroups: groups,
         onSave: { updated in
           saveEditedMacro(updated)
@@ -2912,12 +2684,12 @@ struct MacrosView: View {
         }
       )
     }
-    .alert(item: $deletePrompt) { prompt in
+    .alert(item: $deletePrompt) { macro in
       Alert(
         title: Text("Delete Macro"),
-        message: Text("Delete '\(prompt.name)'? This cannot be undone."),
+        message: Text("Delete '\(macro.name)'? This cannot be undone."),
         primaryButton: .destructive(Text("Delete")) {
-          deleteMacro(id: prompt.id, name: prompt.name)
+          deleteMacro(id: macro.id, name: macro.name)
         },
         secondaryButton: .cancel()
       )
@@ -2935,7 +2707,7 @@ struct MacrosView: View {
   }
 
   private func loadMacros() {
-    let url = ensureMacrosFile(at: macrosURL())
+    let url = ensureConfigFile("macros.json")
     do {
       let library = try JSONConfigLoader.load(MacroLibrary.self, from: url, kind: "Macros")
       let normalized = normalizedState(macros: library.macros, groups: library.groups)
@@ -3042,7 +2814,7 @@ struct MacrosView: View {
   }
 
   private func persistLibrary(macros: [Macro], groups: [String], successMessage: String) {
-    let url = ensureMacrosFile(at: macrosURL())
+    let url = ensureConfigFile("macros.json")
     let normalized = normalizedState(macros: macros, groups: groups)
     do {
       let library = MacroLibrary(macros: normalized.macros, groups: normalized.groups)
@@ -3124,44 +2896,14 @@ struct MacrosView: View {
       }
       Spacer()
       Button("Edit") {
-        editSession = MacroEditSession(macro: macro)
+        editSession = macro
       }
       .buttonStyle(.borderless)
       Button("Delete", role: .destructive) {
-        deletePrompt = MacroDeletePrompt(id: macro.id, name: macro.name)
+        deletePrompt = macro
       }
       .buttonStyle(.borderless)
     }
-  }
-
-  private func macrosURL() -> URL {
-    let fm = FileManager.default
-    if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-      return appSupport.appendingPathComponent("Gehenna", isDirectory: true)
-        .appendingPathComponent("macros.json")
-    }
-    return repoRoot().appendingPathComponent("configs/macros.json")
-  }
-
-  private func ensureMacrosFile(at url: URL) -> URL {
-    let fm = FileManager.default
-    if fm.fileExists(atPath: url.path) {
-      return url
-    }
-    let fallback = repoRoot().appendingPathComponent("configs/macros.json")
-    if fm.fileExists(atPath: fallback.path) {
-      if url.path != fallback.path {
-        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if !fm.fileExists(atPath: url.path) {
-          try? fm.copyItem(at: fallback, to: url)
-        }
-        if fm.fileExists(atPath: url.path) {
-          return url
-        }
-      }
-      return fallback
-    }
-    return url
   }
 
   private func writeMacros(_ library: MacroLibrary, to url: URL) throws {
