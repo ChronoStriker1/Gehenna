@@ -43,6 +43,78 @@ public struct HIDMatch: Sendable, Equatable {
   }
 }
 
+public struct HIDFilter: Sendable, Equatable {
+  public var vendorId: Int?
+  public var productId: Int?
+  public var usagePage: Int?
+  public var usage: Int?
+
+  public init(
+    vendorId: Int? = nil,
+    productId: Int? = nil,
+    usagePage: Int? = nil,
+    usage: Int? = nil
+  ) {
+    self.vendorId = vendorId
+    self.productId = productId
+    self.usagePage = usagePage
+    self.usage = usage
+  }
+
+  public var match: HIDMatch {
+    HIDMatch(
+      vendorId: vendorId,
+      productId: productId,
+      usagePage: usagePage,
+      usage: usage
+    )
+  }
+
+  public mutating func parseArguments(_ args: [String], from indexStart: Int) -> (Int, String?) {
+    var index = indexStart
+    while index < args.count {
+      let arg = args[index]
+      switch arg {
+      case "--vendor":
+        index += 1
+        guard index < args.count, let value = Self.parseInt(args[index]) else {
+          return (index, "Invalid --vendor value")
+        }
+        vendorId = value
+      case "--product":
+        index += 1
+        guard index < args.count, let value = Self.parseInt(args[index]) else {
+          return (index, "Invalid --product value")
+        }
+        productId = value
+      case "--usagePage":
+        index += 1
+        guard index < args.count, let value = Self.parseInt(args[index]) else {
+          return (index, "Invalid --usagePage value")
+        }
+        usagePage = value
+      case "--usage":
+        index += 1
+        guard index < args.count, let value = Self.parseInt(args[index]) else {
+          return (index, "Invalid --usage value")
+        }
+        usage = value
+      default:
+        return (index, nil)
+      }
+      index += 1
+    }
+    return (index, nil)
+  }
+
+  private static func parseInt(_ value: String) -> Int? {
+    if value.lowercased().hasPrefix("0x") {
+      return Int(value.dropFirst(2), radix: 16)
+    }
+    return Int(value)
+  }
+}
+
 public struct HIDDeviceInfo: Sendable, Codable, Equatable {
   public let vendorId: Int
   public let productId: Int

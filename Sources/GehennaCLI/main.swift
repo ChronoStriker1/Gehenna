@@ -4,12 +4,7 @@ import GehennaDaemonShared
 import GehennaHID
 import Darwin
 
-struct CommonFilter {
-  var vendorId: Int?
-  var productId: Int?
-  var usagePage: Int?
-  var usage: Int?
-}
+typealias CommonFilter = HIDFilter
 
 struct ListOptions {
   var filter = CommonFilter()
@@ -254,43 +249,8 @@ func sendLightingControlToDaemon(_ options: LightingOptions) -> DaemonControlRes
   return try? JSONDecoder().decode(DaemonControlResponse.self, from: data)
 }
 
-func parseCommon(args: [String], indexStart: Int) -> (CommonFilter, Int, String?) {
-  var filter = CommonFilter()
-  var index = indexStart
-  while index < args.count {
-    let arg = args[index]
-    switch arg {
-    case "--vendor":
-      index += 1
-      guard index < args.count, let value = parseInt(args[index]) else {
-        return (filter, index, "Invalid --vendor value")
-      }
-      filter.vendorId = value
-    case "--product":
-      index += 1
-      guard index < args.count, let value = parseInt(args[index]) else {
-        return (filter, index, "Invalid --product value")
-      }
-      filter.productId = value
-    case "--usagePage":
-      index += 1
-      guard index < args.count, let value = parseInt(args[index]) else {
-        return (filter, index, "Invalid --usagePage value")
-      }
-      filter.usagePage = value
-    case "--usage":
-      index += 1
-      guard index < args.count, let value = parseInt(args[index]) else {
-        return (filter, index, "Invalid --usage value")
-      }
-      filter.usage = value
-    default:
-      return (filter, index, nil)
-    }
-    index += 1
-  }
-
-  return (filter, index, nil)
+func parseCommon(args: [String], indexStart: Int, filter: inout CommonFilter) -> (Int, String?) {
+  filter.parseArguments(args, from: indexStart)
 }
 
 func parseArgs() -> Command? {
@@ -315,7 +275,7 @@ func parseArgs() -> Command? {
         continue
       }
 
-      let (filter, newIndex, error) = parseCommon(args: args, indexStart: index)
+      let (newIndex, error) = parseCommon(args: args, indexStart: index, filter: &options.filter)
       if let error {
         print(error)
         return nil
@@ -324,7 +284,6 @@ func parseArgs() -> Command? {
         print("Unknown argument: \(arg)")
         return nil
       }
-      options.filter = filter
       index = newIndex
     }
     return .list(options)
@@ -345,7 +304,7 @@ func parseArgs() -> Command? {
         index += 1
         continue
       default:
-        let (filter, newIndex, error) = parseCommon(args: args, indexStart: index)
+        let (newIndex, error) = parseCommon(args: args, indexStart: index, filter: &options.filter)
         if let error {
           print(error)
           return nil
@@ -354,7 +313,6 @@ func parseArgs() -> Command? {
           print("Unknown argument: \(arg)")
           return nil
         }
-        options.filter = filter
         index = newIndex
         continue
       }
@@ -398,7 +356,7 @@ func parseArgs() -> Command? {
         index += 1
         continue
       default:
-        let (filter, newIndex, error) = parseCommon(args: args, indexStart: index)
+        let (newIndex, error) = parseCommon(args: args, indexStart: index, filter: &options.filter)
         if let error {
           print(error)
           return nil
@@ -407,7 +365,6 @@ func parseArgs() -> Command? {
           print("Unknown argument: \(arg)")
           return nil
         }
-        options.filter = filter
         index = newIndex
         continue
       }
@@ -430,7 +387,7 @@ func parseArgs() -> Command? {
         index += 1
         continue
       default:
-        let (filter, newIndex, error) = parseCommon(args: args, indexStart: index)
+        let (newIndex, error) = parseCommon(args: args, indexStart: index, filter: &options.filter)
         if let error {
           print(error)
           return nil
@@ -439,7 +396,6 @@ func parseArgs() -> Command? {
           print("Unknown argument: \(arg)")
           return nil
         }
-        options.filter = filter
         index = newIndex
       }
     }
@@ -487,7 +443,7 @@ func parseArgs() -> Command? {
         options.seize = true
         index += 1
       default:
-        let (filter, newIndex, error) = parseCommon(args: args, indexStart: index)
+        let (newIndex, error) = parseCommon(args: args, indexStart: index, filter: &options.filter)
         if let error {
           print(error)
           return nil
@@ -496,7 +452,6 @@ func parseArgs() -> Command? {
           print("Unknown argument: \(arg)")
           return nil
         }
-        options.filter = filter
         index = newIndex
       }
     }
@@ -548,7 +503,7 @@ func parseArgs() -> Command? {
         options.seize = true
         index += 1
       default:
-        let (filter, newIndex, error) = parseCommon(args: args, indexStart: index)
+        let (newIndex, error) = parseCommon(args: args, indexStart: index, filter: &options.filter)
         if let error {
           print(error)
           return nil
@@ -557,7 +512,6 @@ func parseArgs() -> Command? {
           print("Unknown argument: \(arg)")
           return nil
         }
-        options.filter = filter
         index = newIndex
       }
     }
@@ -605,7 +559,7 @@ func parseArgs() -> Command? {
         options.seize = true
         index += 1
       default:
-        let (filter, newIndex, error) = parseCommon(args: args, indexStart: index)
+        let (newIndex, error) = parseCommon(args: args, indexStart: index, filter: &options.filter)
         if let error {
           print(error)
           return nil
@@ -614,7 +568,6 @@ func parseArgs() -> Command? {
           print("Unknown argument: \(arg)")
           return nil
         }
-        options.filter = filter
         index = newIndex
       }
     }
@@ -697,7 +650,7 @@ func parseArgs() -> Command? {
         options.seize = true
         index += 1
       default:
-        let (filter, newIndex, error) = parseCommon(args: args, indexStart: index)
+        let (newIndex, error) = parseCommon(args: args, indexStart: index, filter: &options.filter)
         if let error {
           print(error)
           return nil
@@ -706,7 +659,6 @@ func parseArgs() -> Command? {
           print("Unknown argument: \(arg)")
           return nil
         }
-        options.filter = filter
         index = newIndex
       }
     }
