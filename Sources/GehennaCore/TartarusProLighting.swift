@@ -82,11 +82,8 @@ public enum TartarusProLightingProtocol {
     bytes[6] = commandClass
     bytes[7] = commandId
 
-    let argCount = min(arguments.count, 80)
-    if argCount > 0 {
-      for i in 0..<argCount {
-        bytes[8 + i] = arguments[i]
-      }
+    for (index, byte) in arguments.enumerated() {
+      bytes[8 + index] = byte
     }
 
     bytes[88] = calculateCRC(bytes)
@@ -114,196 +111,62 @@ public enum TartarusProLightingProtocol {
     effect: TartarusProLightingEffect,
     primaryColor: TartarusProLightingColor = TartarusProLightingColor(r: 0x00, g: 0xFF, b: 0x00),
     secondaryColor: TartarusProLightingColor = TartarusProLightingColor(r: 0x00, g: 0x00, b: 0xFF),
-    speed: UInt8 = 0x02,
-    ledId: UInt8 = zeroLed
+    speed: UInt8 = 0x02
   ) -> [UInt8] {
     switch effect {
     case .off:
-      return matrixOffEffectReport(ledId: ledId)
+      return effectReport(id: 0x00)
     case .static:
-      return staticEffectReport(color: primaryColor, ledId: ledId)
+      return staticEffectReport(color: primaryColor, ledId: zeroLed)
     case .spectrum:
-      return matrixSpectrumEffectReport(ledId: ledId)
+      return effectReport(id: 0x03)
     case .waveLeft:
       // Tartarus Pro accepts 0x01/0x02 for wave direction.
-      return matrixWaveEffectReport(direction: 0x02, ledId: ledId)
+      return effectReport(id: 0x04, byte3: 0x02, byte4: 0x28)
     case .waveRight:
-      return matrixWaveEffectReport(direction: 0x01, ledId: ledId)
+      return effectReport(id: 0x04, byte3: 0x01, byte4: 0x28)
     case .breathingRandom:
-      return matrixBreathingRandomEffectReport(ledId: ledId)
+      return effectReport(id: 0x02)
     case .breathingSingle:
-      return matrixBreathingSingleEffectReport(color: primaryColor, ledId: ledId)
+      return effectReport(id: 0x02, byte3: 0x01, colors: [primaryColor])
     case .breathingDual:
-      return matrixBreathingDualEffectReport(primaryColor: primaryColor, secondaryColor: secondaryColor, ledId: ledId)
+      return effectReport(id: 0x02, byte3: 0x02, colors: [primaryColor, secondaryColor])
     case .reactive:
-      return matrixReactiveEffectReport(color: primaryColor, speed: speed, ledId: ledId)
+      return effectReport(id: 0x05, byte4: max(0x01, min(0x04, speed)), colors: [primaryColor])
     case .starlightRandom:
-      return matrixStarlightRandomEffectReport(speed: speed, ledId: ledId)
+      return effectReport(id: 0x07, byte4: max(0x01, min(0x03, speed)))
     case .starlightSingle:
-      return matrixStarlightSingleEffectReport(color: primaryColor, speed: speed, ledId: ledId)
+      return effectReport(id: 0x07, byte4: max(0x01, min(0x03, speed)), colors: [primaryColor])
     case .starlightDual:
-      return matrixStarlightDualEffectReport(primaryColor: primaryColor, secondaryColor: secondaryColor, speed: speed, ledId: ledId)
+      return effectReport(id: 0x07, byte4: max(0x01, min(0x03, speed)), colors: [primaryColor, secondaryColor])
     }
   }
 
-  public static func matrixOffEffectReport(ledId: UInt8 = zeroLed) -> [UInt8] {
-    var args = [UInt8](repeating: 0, count: 0x06)
-    args[0] = varStore
-    args[1] = ledId
-    args[2] = 0x00
-    return makeReport(commandId: 0x02, dataSize: 0x06, arguments: args)
-  }
-
-  public static func matrixSpectrumEffectReport(ledId: UInt8 = zeroLed) -> [UInt8] {
-    var args = [UInt8](repeating: 0, count: 0x06)
-    args[0] = varStore
-    args[1] = ledId
-    args[2] = 0x03
-    return makeReport(commandId: 0x02, dataSize: 0x06, arguments: args)
-  }
-
-  public static func matrixWaveEffectReport(
-    direction: UInt8,
-    ledId: UInt8 = zeroLed
+  private static func effectReport(
+    ledId: UInt8 = zeroLed,
+    id: UInt8,
+    byte3: UInt8 = 0,
+    byte4: UInt8 = 0,
+    colors: [TartarusProLightingColor] = []
   ) -> [UInt8] {
-    var args = [UInt8](repeating: 0, count: 0x06)
-    args[0] = varStore
-    args[1] = ledId
-    args[2] = 0x04
-    args[3] = min(direction, 0x02)
-    args[4] = 0x28
-    return makeReport(commandId: 0x02, dataSize: 0x06, arguments: args)
+    var args: [UInt8] = [varStore, ledId, id, byte3, byte4, UInt8(colors.count)]
+    for color in colors {
+      args.append(contentsOf: [color.r, color.g, color.b])
+    }
+    return makeReport(commandId: 0x02, dataSize: UInt8(args.count), arguments: args)
   }
 
-  public static func matrixBreathingRandomEffectReport(ledId: UInt8 = zeroLed) -> [UInt8] {
-    var args = [UInt8](repeating: 0, count: 0x06)
-    args[0] = varStore
-    args[1] = ledId
-    args[2] = 0x02
-    return makeReport(commandId: 0x02, dataSize: 0x06, arguments: args)
-  }
-
-  public static func matrixBreathingSingleEffectReport(
-    color: TartarusProLightingColor,
-    ledId: UInt8 = zeroLed
-  ) -> [UInt8] {
-    var args = [UInt8](repeating: 0, count: 0x09)
-    args[0] = varStore
-    args[1] = ledId
-    args[2] = 0x02
-    args[3] = 0x01
-    args[5] = 0x01
-    args[6] = color.r
-    args[7] = color.g
-    args[8] = color.b
-    return makeReport(commandId: 0x02, dataSize: 0x09, arguments: args)
-  }
-
-  public static func matrixBreathingDualEffectReport(
-    primaryColor: TartarusProLightingColor,
-    secondaryColor: TartarusProLightingColor,
-    ledId: UInt8 = zeroLed
-  ) -> [UInt8] {
-    var args = [UInt8](repeating: 0, count: 0x0C)
-    args[0] = varStore
-    args[1] = ledId
-    args[2] = 0x02
-    args[3] = 0x02
-    args[5] = 0x02
-    args[6] = primaryColor.r
-    args[7] = primaryColor.g
-    args[8] = primaryColor.b
-    args[9] = secondaryColor.r
-    args[10] = secondaryColor.g
-    args[11] = secondaryColor.b
-    return makeReport(commandId: 0x02, dataSize: 0x0C, arguments: args)
-  }
-
-  public static func matrixReactiveEffectReport(
-    color: TartarusProLightingColor,
-    speed: UInt8,
-    ledId: UInt8 = zeroLed
-  ) -> [UInt8] {
-    let safeSpeed = max(UInt8(0x01), min(UInt8(0x04), speed))
-    var args = [UInt8](repeating: 0, count: 0x09)
-    args[0] = varStore
-    args[1] = ledId
-    args[2] = 0x05
-    args[4] = safeSpeed
-    args[5] = 0x01
-    args[6] = color.r
-    args[7] = color.g
-    args[8] = color.b
-    return makeReport(commandId: 0x02, dataSize: 0x09, arguments: args)
-  }
-
-  public static func matrixStarlightRandomEffectReport(
-    speed: UInt8,
-    ledId: UInt8 = zeroLed
-  ) -> [UInt8] {
-    let safeSpeed = max(UInt8(0x01), min(UInt8(0x03), speed))
-    var args = [UInt8](repeating: 0, count: 0x06)
-    args[0] = varStore
-    args[1] = ledId
-    args[2] = 0x07
-    args[4] = safeSpeed
-    return makeReport(commandId: 0x02, dataSize: 0x06, arguments: args)
-  }
-
-  public static func matrixStarlightSingleEffectReport(
-    color: TartarusProLightingColor,
-    speed: UInt8,
-    ledId: UInt8 = zeroLed
-  ) -> [UInt8] {
-    let safeSpeed = max(UInt8(0x01), min(UInt8(0x03), speed))
-    var args = [UInt8](repeating: 0, count: 0x09)
-    args[0] = varStore
-    args[1] = ledId
-    args[2] = 0x07
-    args[4] = safeSpeed
-    args[5] = 0x01
-    args[6] = color.r
-    args[7] = color.g
-    args[8] = color.b
-    return makeReport(commandId: 0x02, dataSize: 0x09, arguments: args)
-  }
-
-  public static func matrixStarlightDualEffectReport(
-    primaryColor: TartarusProLightingColor,
-    secondaryColor: TartarusProLightingColor,
-    speed: UInt8,
-    ledId: UInt8 = zeroLed
-  ) -> [UInt8] {
-    let safeSpeed = max(UInt8(0x01), min(UInt8(0x03), speed))
-    var args = [UInt8](repeating: 0, count: 0x0C)
-    args[0] = varStore
-    args[1] = ledId
-    args[2] = 0x07
-    args[4] = safeSpeed
-    args[5] = 0x02
-    args[6] = primaryColor.r
-    args[7] = primaryColor.g
-    args[8] = primaryColor.b
-    args[9] = secondaryColor.r
-    args[10] = secondaryColor.g
-    args[11] = secondaryColor.b
-    return makeReport(commandId: 0x02, dataSize: 0x0C, arguments: args)
-  }
-
-  public static func getStaticEffectReport(ledId: UInt8 = sideStripeLed) -> [UInt8] {
+  public static func getStaticEffectReport() -> [UInt8] {
     var args = [UInt8](repeating: 0, count: 9)
     args[0] = varStore
-    args[1] = ledId
+    args[1] = sideStripeLed
     args[2] = 0x01 // static effect
     args[5] = 0x01
     return makeReport(commandId: 0x82, dataSize: 0x09, arguments: args)
   }
 
-  public static func brightnessReport(
-    value: UInt8,
-    ledId: UInt8 = zeroLed
-  ) -> [UInt8] {
-    let args: [UInt8] = [varStore, ledId, value]
+  public static func brightnessReport(value: UInt8) -> [UInt8] {
+    let args: [UInt8] = [varStore, zeroLed, value]
     return makeReport(commandId: 0x04, dataSize: 0x03, arguments: args)
   }
 
@@ -332,9 +195,6 @@ public enum TartarusProLightingProtocol {
   }
 
   public static func calculateCRC(_ report: [UInt8]) -> UInt8 {
-    guard report.count >= reportLength else {
-      return 0
-    }
     var crc: UInt8 = 0
     for index in 2...87 {
       crc ^= report[index]
