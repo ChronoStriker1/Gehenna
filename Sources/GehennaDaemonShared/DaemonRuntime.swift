@@ -422,7 +422,7 @@ func daemonLockPath(
   return "/var/tmp/gehenna-daemon-\(uid).lock"
 }
 
-final class SingleInstanceLock {
+final class SingleInstanceLock: @unchecked Sendable {
   private var fd: Int32 = -1
 
   static func acquire(at path: String = daemonLockPath()) -> SingleInstanceLock? {
@@ -445,6 +445,19 @@ final class SingleInstanceLock {
     let lock = SingleInstanceLock()
     lock.fd = fd
     return lock
+  }
+
+  static func acquire(at path: String = daemonLockPath(), waitingUpTo seconds: TimeInterval) -> SingleInstanceLock? {
+    let deadline = Date().addingTimeInterval(seconds)
+    while true {
+      if let lock = acquire(at: path) {
+        return lock
+      }
+      guard Date() < deadline else {
+        return nil
+      }
+      usleep(50_000)
+    }
   }
 
   func release() {
@@ -1555,7 +1568,7 @@ func buildLookup(mapping: DeviceMapping) -> [InputKey: String] {
 }
 
 func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: MacroLibrary, config: DaemonConfig) throws {
-  guard let instanceLock = SingleInstanceLock.acquire() else {
+  guard let instanceLock = SingleInstanceLock.acquire(waitingUpTo: 2) else {
     throw DaemonError.alreadyRunning
   }
   defer {
@@ -2370,6 +2383,9 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   }
 
   let stopDaemon: () -> Void = {
+    DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+      exit(0)
+    }
     performOnDaemonRunLoop {
       dispatcher.releaseAll()
       stopDeviceListeners()
@@ -2379,12 +2395,12 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     }
   }
 
-  let signalSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+  let signalSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
   signal(SIGINT, SIG_IGN)
   signalSource.setEventHandler(handler: stopDaemon)
   signalSource.resume()
 
-  let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+  let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
   signal(SIGTERM, SIG_IGN)
   termSource.setEventHandler(handler: stopDaemon)
   termSource.resume()
