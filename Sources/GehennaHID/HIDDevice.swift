@@ -51,46 +51,32 @@ public final class HIDDevice {
   }
 
   public func elements() -> [HIDElementInfo] {
-    guard let array = IOHIDDeviceCopyMatchingElements(
+    guard let elements = IOHIDDeviceCopyMatchingElements(
       device,
       nil,
       IOOptionBits(kIOHIDOptionsTypeNone)
-    ) else {
+    ) as? [IOHIDElement] else {
       return []
     }
 
-    let count = CFArrayGetCount(array)
-    if count == 0 {
-      return []
-    }
-
-    var results: [HIDElementInfo] = []
-    results.reserveCapacity(count)
-
-    for index in 0..<count {
-      let raw = CFArrayGetValueAtIndex(array, index)
-      let element = unsafeBitCast(raw, to: IOHIDElement.self)
-
-      results.append(
-        HIDElementInfo(
-          type: elementTypeName(element),
-          usagePage: Int(IOHIDElementGetUsagePage(element)),
-          usage: Int(IOHIDElementGetUsage(element)),
-          reportId: Int(IOHIDElementGetReportID(element)),
-          reportSize: Int(IOHIDElementGetReportSize(element)),
-          reportCount: Int(IOHIDElementGetReportCount(element)),
-          logicalMin: Int(IOHIDElementGetLogicalMin(element)),
-          logicalMax: Int(IOHIDElementGetLogicalMax(element)),
-          physicalMin: Int(IOHIDElementGetPhysicalMin(element)),
-          physicalMax: Int(IOHIDElementGetPhysicalMax(element)),
-          unit: Int(IOHIDElementGetUnit(element)),
-          unitExponent: Int(IOHIDElementGetUnitExponent(element)),
-          cookie: Int(IOHIDElementGetCookie(element))
-        )
+    return elements.map { element in
+      HIDElementInfo(
+        type: elementTypeName(element),
+        usagePage: Int(IOHIDElementGetUsagePage(element)),
+        usage: Int(IOHIDElementGetUsage(element)),
+        reportId: Int(IOHIDElementGetReportID(element)),
+        reportSize: Int(IOHIDElementGetReportSize(element)),
+        reportCount: Int(IOHIDElementGetReportCount(element)),
+        logicalMin: Int(IOHIDElementGetLogicalMin(element)),
+        logicalMax: Int(IOHIDElementGetLogicalMax(element)),
+        physicalMin: Int(IOHIDElementGetPhysicalMin(element)),
+        physicalMax: Int(IOHIDElementGetPhysicalMax(element)),
+        unit: Int(IOHIDElementGetUnit(element)),
+        unitExponent: Int(IOHIDElementGetUnitExponent(element)),
+        cookie: Int(IOHIDElementGetCookie(element))
       )
     }
-
-    return results.sorted { lhs, rhs in
+    .sorted { lhs, rhs in
       if lhs.type != rhs.type {
         return lhs.type < rhs.type
       }
@@ -125,16 +111,7 @@ public final class HIDDevice {
       return size
     }
 
-    let matchingElements = elements().filter {
-      switch type {
-      case .input:
-        return $0.type.hasPrefix("Input_")
-      case .output:
-        return $0.type == "Output"
-      case .feature:
-        return $0.type == "Feature"
-      }
-    }
+    let matchingElements = elements(for: type)
 
     if let largest = matchingElements.map({ $0.reportSize * $0.reportCount / 8 }).max(), largest > 0 {
       return largest
@@ -144,17 +121,20 @@ public final class HIDDevice {
   }
 
   public func reportIDs(for type: HIDReportTypeKind) -> [Int] {
-    let ids = elements().compactMap { element -> Int? in
+    Array(Set(elements(for: type).map(\.reportId))).sorted()
+  }
+
+  private func elements(for type: HIDReportTypeKind) -> [HIDElementInfo] {
+    elements().filter {
       switch type {
       case .input:
-        return element.type.hasPrefix("Input_") ? element.reportId : nil
+        return $0.type.hasPrefix("Input_")
       case .output:
-        return element.type == "Output" ? element.reportId : nil
+        return $0.type == "Output"
       case .feature:
-        return element.type == "Feature" ? element.reportId : nil
+        return $0.type == "Feature"
       }
     }
-    return Array(Set(ids)).sorted()
   }
 
   public func getReport(
@@ -217,19 +197,13 @@ public final class HIDDevice {
       throw HIDDeviceError.invalidReportData("Report payload cannot be empty.")
     }
 
-    let result = bytes.withUnsafeBufferPointer { ptr -> IOReturn in
-      guard let base = ptr.baseAddress else {
-        return kIOReturnBadArgument
-      }
-
-      return IOHIDDeviceSetReport(
-        device,
-        type.ioType,
-        CFIndex(reportId),
-        base,
-        ptr.count
-      )
-    }
+    let result = IOHIDDeviceSetReport(
+      device,
+      type.ioType,
+      CFIndex(reportId),
+      bytes,
+      bytes.count
+    )
     guard result == kIOReturnSuccess else {
       throw HIDDeviceError.reportSetFailed(result)
     }

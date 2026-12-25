@@ -182,37 +182,7 @@ public struct HIDEnumerator {
   public init() {}
 
   public func listDevices(match: HIDMatch? = nil) throws -> [HIDDeviceInfo] {
-    let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-
-    if let matching = match?.toMatchingDictionary() {
-      IOHIDManagerSetDeviceMatching(manager, matching)
-    } else {
-      IOHIDManagerSetDeviceMatching(manager, nil)
-    }
-
-    let openResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
-    guard openResult == kIOReturnSuccess else {
-      throw HIDError.managerOpenFailed(openResult)
-    }
-
-    defer {
-      IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
-    }
-
-    let devices = devicesFrom(manager: manager)
-
-    return devices.map { device in
-      HIDDeviceInfo.from(device: device)
-    }
-    .sorted { lhs, rhs in
-      if lhs.vendorId != rhs.vendorId {
-        return lhs.vendorId < rhs.vendorId
-      }
-      if lhs.productId != rhs.productId {
-        return lhs.productId < rhs.productId
-      }
-      return lhs.product < rhs.product
-    }
+    try openDevices(match: match).map(\.info)
   }
 
   public func openDevices(match: HIDMatch? = nil) throws -> [HIDDevice] {
@@ -352,23 +322,7 @@ private let deviceRemovalCallback: IOHIDDeviceCallback = { context, result, _, d
 }
 
 private func devicesFrom(manager: IOHIDManager) -> [IOHIDDevice] {
-  guard let deviceSet = IOHIDManagerCopyDevices(manager) else {
-    return []
-  }
-
-  let count = CFSetGetCount(deviceSet)
-  if count == 0 {
-    return []
-  }
-
-  var values = [UnsafeRawPointer?](repeating: nil, count: count)
-  CFSetGetValues(deviceSet, &values)
-  return values.compactMap { pointer in
-    guard let pointer else {
-      return nil
-    }
-    return unsafeBitCast(pointer, to: IOHIDDevice.self)
-  }
+  Array(IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> ?? [])
 }
 
 extension IOHIDDevice {
