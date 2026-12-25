@@ -1138,18 +1138,6 @@ private func ensureConfigFile(_ fileName: String) -> URL {
   return url
 }
 
-private func existingConfigFileURL(_ fileName: String) -> URL {
-  let fm = FileManager.default
-  if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-    let path = appSupport.appendingPathComponent("Gehenna", isDirectory: true)
-      .appendingPathComponent(fileName)
-    if fm.fileExists(atPath: path.path) {
-      return path
-    }
-  }
-  return repoRoot().appendingPathComponent("configs/\(fileName)")
-}
-
 private func extraInputLabel(_ keyId: String) -> String {
   switch keyId {
   case "wheel.scroll": return "Wheel Scroll"
@@ -1568,7 +1556,7 @@ struct KeymapView: View {
   }
 
   private func loadMacros() {
-    let url = existingConfigFileURL("macros.json")
+    let url = ensureConfigFile("macros.json")
     do {
       let library = try JSONConfigLoader.load(MacroLibrary.self, from: url, kind: "Macros")
       macrosLookup = library.lookupById()
@@ -1756,7 +1744,7 @@ struct KeymapPopupView: View {
   }
 
   private func loadMacros() {
-    let url = existingConfigFileURL("macros.json")
+    let url = ensureConfigFile("macros.json")
     if let library = try? JSONConfigLoader.load(MacroLibrary.self, from: url, kind: "Macros") {
       macrosLookup = library.lookupById()
     }
