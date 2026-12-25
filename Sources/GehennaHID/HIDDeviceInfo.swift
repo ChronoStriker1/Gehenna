@@ -124,26 +124,6 @@ public struct HIDDeviceInfo: Sendable, Codable, Equatable {
   public let usagePage: Int
   public let usage: Int
   public let locationId: Int
-
-  public init(
-    vendorId: Int,
-    productId: Int,
-    product: String,
-    manufacturer: String,
-    transport: String,
-    usagePage: Int,
-    usage: Int,
-    locationId: Int
-  ) {
-    self.vendorId = vendorId
-    self.productId = productId
-    self.product = product
-    self.manufacturer = manufacturer
-    self.transport = transport
-    self.usagePage = usagePage
-    self.usage = usage
-    self.locationId = locationId
-  }
 }
 
 extension HIDDeviceInfo {
