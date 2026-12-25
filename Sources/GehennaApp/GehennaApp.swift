@@ -1572,8 +1572,10 @@ struct KeymapView: View {
     do {
       let library = try JSONConfigLoader.load(MacroLibrary.self, from: url, kind: "Macros")
       macrosLookup = library.lookupById()
+    } catch ConfigFileError.fileNotFound {
+      macrosLookup = [:]
     } catch {
-      // leave lookup empty if missing
+      profilesStatus = "Macros error: \(error.localizedDescription)"
     }
   }
 
