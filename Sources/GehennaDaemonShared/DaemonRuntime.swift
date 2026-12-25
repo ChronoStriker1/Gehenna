@@ -760,6 +760,32 @@ func resolveAction(profile: LayeredProfile, layer: Int, inputId: String) -> Acti
   return nil
 }
 
+struct HeldInputs {
+  private(set) var dpad: Set<String> = []
+  private var dpadMode: DPadMode = .fourWay
+  private var actions: [String: Action] = [:]
+
+  mutating func updateDpad(inputId: String, state: String, mode: DPadMode) -> DPadMode {
+    if state == "pressed" {
+      if dpad.isEmpty {
+        dpadMode = mode
+      }
+      dpad.insert(inputId)
+    } else if state == "released" {
+      dpad.remove(inputId)
+    }
+    return dpadMode
+  }
+
+  mutating func action(inputId: String, state: String, current: Action?) -> Action? {
+    if state == "released" {
+      return actions.removeValue(forKey: inputId)
+    }
+    actions[inputId] = current
+    return current
+  }
+}
+
 func cgFlags(from modifiers: [HIDModifier]?) -> CGEventFlags {
   var flags: CGEventFlags = []
   for modifier in modifiers ?? [] {
@@ -1020,7 +1046,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   var layerHoldTimer: DispatchSourceTimer?
   var layerPopupTriggered = false
   var keymapPopupVisible = false
-  var dpadPressed: Set<String> = []
+  var heldInputs = HeldInputs()
   var lastDpadEffective: String? = nil
   var lightingListeners: [HIDInputListener] = []
   var activeLightingListenerIndex = 0
@@ -1277,10 +1303,10 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   }
 
   func effectiveDpadInput() -> String? {
-    let up = dpadPressed.contains("dpad.up")
-    let down = dpadPressed.contains("dpad.down")
-    let left = dpadPressed.contains("dpad.left")
-    let right = dpadPressed.contains("dpad.right")
+    let up = heldInputs.dpad.contains("dpad.up")
+    let down = heldInputs.dpad.contains("dpad.down")
+    let left = heldInputs.dpad.contains("dpad.left")
+    let right = heldInputs.dpad.contains("dpad.right")
     if up && left { return "dpad.up_left" }
     if up && right { return "dpad.up_right" }
     if down && left { return "dpad.down_left" }
@@ -1295,10 +1321,11 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   func executeAction(
     inputId: String,
     state: String,
-    profile: LayeredProfile,
+    profile: LayeredProfile?,
     macroLookup: [UUID: Macro]
   ) {
-    guard let action = resolveAction(profile: profile, layer: effectiveLayer(), inputId: inputId) else {
+    let current = profile.flatMap { resolveAction(profile: $0, layer: effectiveLayer(), inputId: inputId) }
+    guard let action = heldInputs.action(inputId: inputId, state: state, current: current) else {
       return
     }
 
@@ -1331,18 +1358,13 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     inputId: String,
     state: String,
     mode: DPadMode,
-    profile: LayeredProfile,
+    profile: LayeredProfile?,
     macroLookup: [UUID: Macro]
   ) -> Bool {
     let baseIds: Set<String> = ["dpad.up", "dpad.down", "dpad.left", "dpad.right"]
     guard baseIds.contains(inputId) else { return false }
-    if mode == .fourWay {
+    if heldInputs.updateDpad(inputId: inputId, state: state, mode: mode) == .fourWay {
       return false
-    }
-    if state == "pressed" {
-      dpadPressed.insert(inputId)
-    } else if state == "released" {
-      dpadPressed.remove(inputId)
     }
     let effective = effectiveDpadInput()
     if effective != lastDpadEffective {
@@ -1413,11 +1435,12 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   func handleAction(inputId: String, state: String) {
     let (profilesConfig, macroLookup) = runtime.snapshot()
     let bundleId = activeAppState.get()
-    guard enableOutput, let profile = resolveProfile(config: profilesConfig, bundleId: bundleId) else {
+    guard enableOutput else {
       return
     }
+    let profile = resolveProfile(config: profilesConfig, bundleId: bundleId)
 
-    let dpadMode = profile.dpadMode ?? .fourWay
+    let dpadMode = profile?.dpadMode ?? .fourWay
     if handleDpad(inputId: inputId, state: state, mode: dpadMode, profile: profile, macroLookup: macroLookup) {
       return
     }
