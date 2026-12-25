@@ -324,8 +324,7 @@ final class DaemonController: ObservableObject {
       setStatusMessage("Missing app executable.", forRunningState: false)
       return
     }
-    let root = repoRoot()
-    let workingRoot = runtimeWorkingRoot(from: root)
+    let workingRoot = repoRoot()
     let process = Process()
     process.executableURL = executableURL
     process.currentDirectoryURL = workingRoot
@@ -2846,46 +2845,23 @@ struct MacrosView: View {
 }
 
 private func repoRoot() -> URL {
-  func candidateScore(_ root: URL) -> Int {
-    let fm = FileManager.default
-    let hasConfigs = fm.fileExists(atPath: root.appendingPathComponent("configs").path)
-    let hasScripts = fm.fileExists(atPath: root.appendingPathComponent("scripts").path)
-    if hasConfigs && hasScripts {
-      return 3
+  let fm = FileManager.default
+  func matchConfigs(at root: URL) -> URL? {
+    if fm.fileExists(atPath: root.appendingPathComponent("configs").path) {
+      return root
     }
-    if hasConfigs {
-      return 2
-    }
-    if hasScripts {
-      return 1
-    }
-    return 0
-  }
-
-  func bestLayout(at root: URL) -> (URL, Int) {
-    var best = (root, candidateScore(root))
     let resources = root.appendingPathComponent("Resources", isDirectory: true)
-    let resourcesScore = candidateScore(resources)
-    if resourcesScore > best.1 {
-      best = (resources, resourcesScore)
+    if fm.fileExists(atPath: resources.appendingPathComponent("configs").path) {
+      return resources
     }
-    return best
+    return nil
   }
 
-  var bestFound: (URL, Int)? = nil
   if let execPath = Bundle.main.executableURL {
     var current = execPath.deletingLastPathComponent()
     for _ in 0..<8 {
-      let candidate = bestLayout(at: current)
-      if candidate.1 == 3 {
-        return candidate.0
-      }
-      if let existing = bestFound {
-        if candidate.1 > existing.1 {
-          bestFound = candidate
-        }
-      } else if candidate.1 > 0 {
-        bestFound = candidate
+      if let found = matchConfigs(at: current) {
+        return found
       }
       current = current.deletingLastPathComponent()
     }
@@ -2895,34 +2871,11 @@ private func repoRoot() -> URL {
     .deletingLastPathComponent()
     .deletingLastPathComponent()
     .deletingLastPathComponent()
-  let fileCandidate = bestLayout(at: fileRoot)
-  if fileCandidate.1 == 3 {
-    return fileCandidate.0
-  }
-  if let existing = bestFound {
-    if fileCandidate.1 > existing.1 {
-      bestFound = fileCandidate
-    }
-  } else if fileCandidate.1 > 0 {
-    bestFound = fileCandidate
-  }
-  if let bestFound {
-    return bestFound.0
+  if let found = matchConfigs(at: fileRoot) {
+    return found
   }
 
-  return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-}
-
-private func runtimeWorkingRoot(from root: URL) -> URL {
-  let fm = FileManager.default
-  if fm.fileExists(atPath: root.appendingPathComponent("configs").path) {
-    return root
-  }
-  let parent = root.deletingLastPathComponent()
-  if fm.fileExists(atPath: parent.appendingPathComponent("configs").path) {
-    return parent
-  }
-  return root
+  return URL(fileURLWithPath: fm.currentDirectoryPath)
 }
 
 @MainActor
