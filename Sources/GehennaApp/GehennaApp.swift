@@ -330,7 +330,7 @@ final class DaemonController: ObservableObject {
     process.executableURL = executableURL
     process.currentDirectoryURL = workingRoot
     configureDaemonLogging(for: process)
-    let args = daemonArguments(seize: true)
+    let args = daemonArguments()
     process.arguments = args
     logApp("runSeizedDaemon start binary=\(executableURL.path) cwd=\(workingRoot.path) args=\(args.joined(separator: " "))")
     isStoppingDaemon = false
@@ -342,8 +342,7 @@ final class DaemonController: ObservableObject {
           self?.daemonLaunchTask = nil
         }
         if task.terminationStatus != 0, self?.isStoppingDaemon == false {
-          self?.setStatusMessage("Seized start failed (exit \(task.terminationStatus)); trying non-seized mode.", forRunningState: false)
-          self?.runDaemonWithoutSeize()
+          self?.setStatusMessage("Failed to start daemon (exit \(task.terminationStatus)).", forRunningState: false)
         }
         self?.refreshStatus()
         self?.refreshLog()
@@ -365,11 +364,8 @@ final class DaemonController: ObservableObject {
     }
   }
 
-  private func daemonArguments(seize: Bool) -> [String] {
-    var args: [String] = [gehennaDaemonModeFlag, "--enable-output"]
-    if seize {
-      args.append(contentsOf: ["--seize", "--seize-fallback"])
-    }
+  private func daemonArguments() -> [String] {
+    var args: [String] = [gehennaDaemonModeFlag, "--enable-output", "--seize", "--seize-fallback"]
     if logInputEvents {
       args.append("--log-input")
     }
@@ -394,58 +390,6 @@ final class DaemonController: ObservableObject {
       if kill(pid, signalNumber) != 0 && errno != ESRCH {
         logApp("sendDaemonSignal failed pid=\(pid) signal=\(signalNumber) errno=\(errno)")
       }
-    }
-  }
-
-  private func runDaemonWithoutSeize() {
-    if daemonLaunchTask?.isRunning == true || hasRunningDaemonProcess() {
-      setStatusMessage("Daemon already running.", forRunningState: true)
-      refreshStatus()
-      return
-    }
-
-    guard let executableURL = Bundle.main.executableURL else {
-      setStatusMessage("Missing app executable.", forRunningState: false)
-      return
-    }
-    let root = repoRoot()
-    let workingRoot = runtimeWorkingRoot(from: root)
-    let process = Process()
-    process.executableURL = executableURL
-    process.currentDirectoryURL = workingRoot
-    configureDaemonLogging(for: process)
-    let args = daemonArguments(seize: false)
-    process.arguments = args
-    logApp("runDaemonWithoutSeize start binary=\(executableURL.path) cwd=\(workingRoot.path) args=\(args.joined(separator: " "))")
-    isStoppingDaemon = false
-    process.terminationHandler = { [weak self] task in
-      DispatchQueue.main.async {
-        self?.logApp("runDaemonWithoutSeize exit status=\(task.terminationStatus)")
-        self?.releaseDaemonLoggingHandle()
-        if self?.daemonLaunchTask === task {
-          self?.daemonLaunchTask = nil
-        }
-        if task.terminationStatus != 0, self?.isStoppingDaemon == false {
-          self?.setStatusMessage("Failed to start daemon in non-seized mode (exit \(task.terminationStatus)).", forRunningState: false)
-        }
-        self?.refreshStatus()
-        self?.refreshLog()
-      }
-    }
-
-    do {
-      daemonLaunchTask = process
-      try process.run()
-      logApp("runDaemonWithoutSeize launched pid=\(process.processIdentifier)")
-      setStatusMessage("Daemon started in non-seized mode.", forRunningState: true)
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-        self?.refreshStatus()
-        self?.refreshLog()
-      }
-    } catch {
-      releaseDaemonLoggingHandle()
-      logApp("runDaemonWithoutSeize failed error=\(error.localizedDescription)")
-      setStatusMessage("Fallback start failed: \(error.localizedDescription)", forRunningState: false)
     }
   }
 
