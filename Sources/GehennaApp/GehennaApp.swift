@@ -635,6 +635,7 @@ final class DaemonController: ObservableObject {
   }
 
   private func writeActiveBundleId(_ bundleId: String) {
+    publish(\.activeBundleId, bundleId)
     sendActiveBundleId(bundleId)
   }
 
@@ -686,7 +687,6 @@ final class DaemonController: ObservableObject {
       write(fd, ptr.baseAddress, data.count)
     }
     close(fd)
-    publish(\.activeBundleId, bundleId)
     publish(\.activeAppStatus, "Active app sent.")
   }
 
