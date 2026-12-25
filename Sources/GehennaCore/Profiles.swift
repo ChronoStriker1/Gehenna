@@ -68,6 +68,17 @@ public struct ProfilesLoader {
       throw ProfilesError.decodeFailed
     }
   }
+
+  public func save(_ config: ProfilesConfig, to url: URL) throws {
+    try FileManager.default.createDirectory(
+      at: url.deletingLastPathComponent(),
+      withIntermediateDirectories: true
+    )
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
+    let data = try encoder.encode(config)
+    try data.write(to: url, options: .atomic)
+  }
 }
 
 public enum MacroLibraryError: Error, LocalizedError {

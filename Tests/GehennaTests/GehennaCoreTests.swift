@@ -190,4 +190,28 @@ final class GehennaCoreTests: XCTestCase {
     XCTAssertEqual(report[15], 0x20)
     XCTAssertEqual(report[16], 0x30)
   }
+
+  func testProfilesLoaderSaveThrowsOnUnwritablePathAndRoundTripsOnValidPath() throws {
+    let profile = LayeredProfile(
+      id: UUID(),
+      name: "Default",
+      layers: ["1": ["k01": Action(type: .key, keyCode: 30, modifiers: [])]]
+    )
+    let config = ProfilesConfig(version: 1, activeProfileId: profile.id, profiles: [profile])
+    let loader = ProfilesLoader()
+
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("gehenna-profiles-save-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let validURL = tempDir.appendingPathComponent("profiles.json")
+    try loader.save(config, to: validURL)
+    let loaded = try loader.load(from: validURL)
+    XCTAssertEqual(loaded, config)
+
+    let blockingFile = tempDir.appendingPathComponent("not-a-directory")
+    try Data("x".utf8).write(to: blockingFile)
+    let unwritableURL = blockingFile.appendingPathComponent("profiles.json")
+    XCTAssertThrowsError(try loader.save(config, to: unwritableURL))
+  }
 }

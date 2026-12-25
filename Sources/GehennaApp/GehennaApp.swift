@@ -1639,27 +1639,15 @@ struct KeymapView: View {
     return url
   }
 
-  private func writeProfiles(_ config: ProfilesConfig) {
-    let fm = FileManager.default
-    let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-    let base = appSupport?.appendingPathComponent("Gehenna", isDirectory: true)
-    if let base {
-      try? fm.createDirectory(at: base, withIntermediateDirectories: true)
-      let url = base.appendingPathComponent("profiles.json")
-      let encoder = JSONEncoder()
-      encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
-      if let data = try? encoder.encode(config) {
-        try? data.write(to: url, options: .atomic)
-    profilesStatus = "Profiles: saved"
-        return
-      }
-    }
-    let fallback = repoRoot().appendingPathComponent("configs/profiles.json")
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
-    if let data = try? encoder.encode(config) {
-      try? data.write(to: fallback, options: .atomic)
-      profilesStatus = "Profiles: saved (fallback)"
+  private func writeProfiles(_ config: ProfilesConfig) -> Bool {
+    let url = profilesURL()
+    do {
+      try ProfilesLoader().save(config, to: url)
+      profilesStatus = "Profiles: saved"
+      return true
+    } catch {
+      profilesStatus = "Profiles error: \(error.localizedDescription)"
+      return false
     }
   }
 
@@ -1709,8 +1697,8 @@ struct KeymapView: View {
       activeProfileId: config.activeProfileId,
       profiles: updated
     )
+    guard writeProfiles(config) else { return }
     profilesConfig = config
-    writeProfiles(config)
     profilesStatus = "Profiles: app link saved"
     perAppStatus = "Saved per-app bundle id."
     controller.reloadConfigs()
@@ -1736,8 +1724,8 @@ struct KeymapView: View {
       activeProfileId: config.activeProfileId,
       profiles: updated
     )
+    guard writeProfiles(config) else { return }
     profilesConfig = config
-    writeProfiles(config)
     profilesStatus = "Profiles: D-Pad saved"
     controller.reloadConfigs()
   }
@@ -1769,8 +1757,8 @@ struct KeymapView: View {
       activeProfileId: config.activeProfileId,
       profiles: config.profiles + [newProfile]
     )
+    guard writeProfiles(config) else { return }
     profilesConfig = config
-    writeProfiles(config)
     selectedProfileId = newProfile.id
     profilesStatus = "Profiles: created"
     controller.reloadConfigs()
@@ -1896,8 +1884,8 @@ struct KeymapView: View {
     var profiles = config.profiles
     profiles[profileIndex] = profile
     config = ProfilesConfig(version: config.version, activeProfileId: config.activeProfileId, profiles: profiles)
+    guard writeProfiles(config) else { return }
     profilesConfig = config
-    writeProfiles(config)
     DaemonController.shared.reloadConfigs()
     showEditor = false
   }
@@ -1905,8 +1893,8 @@ struct KeymapView: View {
   private func setActiveProfile() {
     guard var config = profilesConfig, let selectedProfileId else { return }
     config = ProfilesConfig(version: config.version, activeProfileId: selectedProfileId, profiles: config.profiles)
+    guard writeProfiles(config) else { return }
     profilesConfig = config
-    writeProfiles(config)
     DaemonController.shared.reloadConfigs()
     profilesStatus = "Profiles: active updated"
   }
