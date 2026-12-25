@@ -101,4 +101,56 @@ final class DeviceConnectionTests: XCTestCase {
       .init(usage: 26, modifiers: [], isDown: false)
     ])
   }
+
+  func testPlanInputListenersCountsOnlyMatchedInputReadingInterfaces() {
+    let device = DeviceIdentity(vendorId: 0x1532, productId: 0x0244, name: "Razer Tartarus Pro")
+    let layout = DeviceLayout(name: "Test", rows: [["k01"]], labels: ["k01": "01"])
+    let unmatchedMapping = DeviceMapping(
+      version: 1,
+      device: device,
+      layout: layout,
+      inputs: [
+        "k01": InputDefinition(
+          kind: .button,
+          hid: HIDInputIdentifier(interface: 5, usagePage: 7, usage: 30, modifiers: nil)
+        )
+      ]
+    )
+    XCTAssertEqual(planInputListeners(mapping: unmatchedMapping, availableInterfaces: [0, 1, 2]), [])
+
+    let nonKeyboardButtonMapping = DeviceMapping(
+      version: 1,
+      device: device,
+      layout: layout,
+      inputs: [
+        "wheel.click": InputDefinition(
+          kind: .button,
+          hid: HIDInputIdentifier(interface: 1, usagePage: 9, usage: 3, modifiers: nil)
+        )
+      ]
+    )
+    XCTAssertEqual(planInputListeners(mapping: nonKeyboardButtonMapping, availableInterfaces: [0, 1, 2]), [])
+
+    let matchedMapping = DeviceMapping(
+      version: 1,
+      device: device,
+      layout: layout,
+      inputs: [
+        "k01": InputDefinition(
+          kind: .button,
+          hid: HIDInputIdentifier(interface: 0, usagePage: 7, usage: 30, modifiers: nil)
+        ),
+        "wheel.scroll": InputDefinition(
+          kind: .axis,
+          hid: HIDInputIdentifier(interface: 1, usagePage: 1, usage: 56, modifiers: nil)
+        )
+      ]
+    )
+    let plans = planInputListeners(mapping: matchedMapping, availableInterfaces: [0, 1, 2])
+    XCTAssertEqual(plans, [
+      InputListenerPlan(interface: 0, hasAxis: false, hasKeys: true),
+      InputListenerPlan(interface: 1, hasAxis: true, hasKeys: false)
+    ])
+    XCTAssertEqual(plans.reduce(0) { $0 + $1.listenerCount }, 2)
+  }
 }

@@ -1908,6 +1908,38 @@ struct LayerHoldState: Equatable {
   }
 }
 
+struct InputListenerPlan: Equatable {
+  let interface: Int
+  let hasAxis: Bool
+  let hasKeys: Bool
+
+  var listenerCount: Int {
+    (hasAxis ? 1 : 0) + (hasKeys ? 1 : 0)
+  }
+}
+
+func planInputListeners(
+  mapping: DeviceMapping,
+  availableInterfaces: Set<Int>
+) -> [InputListenerPlan] {
+  let usedInterfaces = Set(mapping.inputs.values.map { $0.hid.interface })
+  return usedInterfaces.sorted().compactMap { interfaceIndex in
+    guard availableInterfaces.contains(interfaceIndex) else {
+      return nil
+    }
+    let hasAxis = mapping.inputs.values.contains {
+      $0.hid.interface == interfaceIndex && $0.kind == .axis
+    }
+    let hasKeys = mapping.inputs.values.contains {
+      $0.hid.interface == interfaceIndex && $0.kind == .button && $0.hid.usagePage == 7
+    }
+    guard hasAxis || hasKeys else {
+      return nil
+    }
+    return InputListenerPlan(interface: interfaceIndex, hasAxis: hasAxis, hasKeys: hasKeys)
+  }
+}
+
 func buildLookup(mapping: DeviceMapping) -> [InputKey: String] {
   var lookup: [InputKey: String] = [:]
   for (inputId, def) in mapping.inputs {
@@ -2419,21 +2451,19 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
 
   func attachListeners(for devices: [HIDDevice]) throws -> Int {
     let deviceByInterface = classifyInterfaces(devices: devices)
-    var startedCount = 0
+    var startedInputListenerCount = 0
 
-    for interfaceIndex in usedInterfaces.sorted() {
+    for interfaceIndex in usedInterfaces.sorted() where deviceByInterface[interfaceIndex] == nil {
+      print("Mapping references interface \(interfaceIndex), but no matching HID interface was classified.")
+    }
+
+    for plan in planInputListeners(mapping: mapping, availableInterfaces: Set(deviceByInterface.keys)) {
+      let interfaceIndex = plan.interface
       guard let device = deviceByInterface[interfaceIndex] else {
-        print("Mapping references interface \(interfaceIndex), but no matching HID interface was classified.")
         continue
       }
-
-      let hasAxis = mapping.inputs.values.contains {
-        $0.hid.interface == interfaceIndex && $0.kind == .axis
-      }
-
-      let hasKeys = mapping.inputs.values.contains {
-        $0.hid.interface == interfaceIndex && $0.kind == .button && $0.hid.usagePage == 7
-      }
+      let hasAxis = plan.hasAxis
+      let hasKeys = plan.hasKeys
 
       if hasAxis {
         let listener = HIDValueListener(device: device)
@@ -2476,7 +2506,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
           }, openOptions: options)
         }
         valueListeners.append(listener)
-        startedCount += 1
+        startedInputListenerCount += 1
       }
 
       if hasKeys {
@@ -2625,8 +2655,12 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
           openedLightingDeviceKeys.insert(lightingDeviceKey(device))
         }
         inputListeners.append(listener)
-        startedCount += 1
+        startedInputListenerCount += 1
       }
+    }
+
+    guard startedInputListenerCount > 0 else {
+      return 0
     }
 
     if config.enableLighting && lightingListeners.isEmpty {
@@ -2649,7 +2683,6 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
           lightingListeners.append(listener)
           inputListeners.append(listener)
           openedLightingDeviceKeys.insert(deviceKey)
-          startedCount += 1
           if config.logInputEvents {
             let info = device.info
             print("[lighting] opened dedicated listener vendor=\(info.vendorId) product=\(info.productId) location=\(info.locationId) usagePage=\(info.usagePage) usage=\(info.usage) featureIds=\(featureIds)")
@@ -2664,7 +2697,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     }
 
     applyConfiguredLighting()
-    return startedCount
+    return startedInputListenerCount
   }
 
   let initialDevices = try deviceMonitor.start(
