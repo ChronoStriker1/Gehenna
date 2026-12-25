@@ -12,6 +12,7 @@ final class RecordingEventInjector: EventInjecting, @unchecked Sendable {
   private let queue = DispatchQueue(label: "gehenna.test.recording-injector")
   private var recordedKeys: [KeyEvent] = []
   private var recordedScrolls: [Int] = []
+  private var recordedRepeats: [KeyEvent] = []
 
   var keyEvents: [KeyEvent] {
     queue.sync { recordedKeys }
@@ -25,6 +26,18 @@ final class RecordingEventInjector: EventInjecting, @unchecked Sendable {
     queue.sync {
       recordedKeys.append(
         KeyEvent(usage: usage, modifiers: normalizedModifiers(modifiers), isDown: isDown)
+      )
+    }
+  }
+
+  var repeatEvents: [KeyEvent] {
+    queue.sync { recordedRepeats }
+  }
+
+  func sendKeyRepeat(usage: Int, modifiers: [HIDModifier]?) {
+    queue.sync {
+      recordedRepeats.append(
+        KeyEvent(usage: usage, modifiers: normalizedModifiers(modifiers), isDown: true)
       )
     }
   }

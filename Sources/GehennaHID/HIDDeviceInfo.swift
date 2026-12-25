@@ -277,6 +277,7 @@ public final class HIDDeviceMonitor {
     guard openResult == kIOReturnSuccess else {
       throw HIDError.managerOpenFailed(openResult)
     }
+    IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
 
     self.manager = manager
     self.onMatched = onMatched
@@ -314,7 +315,6 @@ public final class HIDDeviceMonitor {
     if let runLoop {
       IOHIDManagerUnscheduleFromRunLoop(manager, runLoop, CFRunLoopMode.defaultMode.rawValue)
     }
-    IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
 
     self.manager = nil
     self.runLoop = nil

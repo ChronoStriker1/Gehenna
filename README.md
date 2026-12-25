@@ -44,7 +44,9 @@ The HID layer reads Tartarus events through IOKit. The daemon resolves the activ
 
 While it remaps, the daemon blocks the keypad's own keystrokes with a macOS key mapping that applies to that device only, so other keyboards are not affected. It restores the previous mapping when it stops. If it is killed and the keypad stays silent, start it again or reconnect the keypad.
 
-The daemon normally runs as your user. Optional seize mode requests exclusive device access; availability depends on permissions and whether another process owns the device. Without exclusive access the wheel keeps its own scrolling: a plain scroll binding uses it as is, and any other wheel binding runs in addition to it.
+The daemon normally runs as your user. Optional seize mode requests exclusive device access; availability depends on permissions and whether another process owns the device. The app uses it with a fallback: a normal user can seize the wheel but not the keys. A seized wheel does only what its bindings say, and scrolls in the direction set by the macOS natural scrolling option. A wheel that is not seized keeps its own scrolling and click: a plain scroll binding uses that scrolling as is, and any other wheel binding runs in addition to it.
+
+A held key repeats with the macOS key repeat delay and rate. Macros, modifiers, and Caps Lock do not repeat.
 
 ## Configuration
 

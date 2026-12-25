@@ -1120,6 +1120,7 @@ final class HeldModifiersTracker: @unchecked Sendable {
 
 protocol EventInjecting: AnyObject, Sendable {
   func sendKey(usage: Int, modifiers: [HIDModifier]?, isDown: Bool)
+  func sendKeyRepeat(usage: Int, modifiers: [HIDModifier]?)
   func sendKeyPress(usage: Int, modifiers: [HIDModifier]?)
   func sendScroll(delta: Int)
   func sendScroll(delta: Int, modifiers: [HIDModifier]?)
@@ -1136,6 +1137,14 @@ final class EventInjector: EventInjecting, @unchecked Sendable {
   private let source = CGEventSource(stateID: .hidSystemState)
 
   func sendKey(usage: Int, modifiers: [HIDModifier]?, isDown: Bool) {
+    postKey(usage: usage, modifiers: modifiers, isDown: isDown, isRepeat: false)
+  }
+
+  func sendKeyRepeat(usage: Int, modifiers: [HIDModifier]?) {
+    postKey(usage: usage, modifiers: modifiers, isDown: true, isRepeat: true)
+  }
+
+  private func postKey(usage: Int, modifiers: [HIDModifier]?, isDown: Bool, isRepeat: Bool) {
     guard let keyCode = HIDKeyMap.keyCode(forUsage: usage) else {
       print("[inject] Unknown HID usage \(usage)")
       return
@@ -1146,6 +1155,7 @@ final class EventInjector: EventInjecting, @unchecked Sendable {
     }
 
     event.flags = cgFlags(forUsage: usage, modifiers: modifiers, isDown: isDown)
+    event.setIntegerValueField(.keyboardEventAutorepeat, value: isRepeat ? 1 : 0)
     event.setIntegerValueField(.eventSourceUserData, value: EventInjector.sourceTag)
     event.post(tap: .cghidEventTap)
   }
@@ -1160,11 +1170,12 @@ final class EventInjector: EventInjecting, @unchecked Sendable {
   }
 
   func sendScroll(delta: Int, modifiers: [HIDModifier]?) {
+    let isNatural = UserDefaults.standard.object(forKey: "com.apple.swipescrolldirection") as? Bool ?? true
     guard let event = CGEvent(
       scrollWheelEvent2Source: source,
       units: .line,
       wheelCount: 1,
-      wheel1: Int32(delta),
+      wheel1: Int32(isNatural ? -delta : delta),
       wheel2: 0,
       wheel3: 0
     ) else {
@@ -1335,10 +1346,12 @@ final class MacroRunner: @unchecked Sendable {
 }
 
 final class ActionDispatcher {
+  private static let capsLockUsage = 0x39
   private let injector: EventInjecting
   private let macroRunner: MacroRunner
   private let injectOnRelease: Bool
   private let heldModifiers: HeldModifiersTracker
+  private let keyRepeater: KeyRepeater
   private var heldInputs = HeldInputs()
   private var lastDpadEffective: String?
   private var pressedValueButtons: Set<String> = []
@@ -1346,9 +1359,11 @@ final class ActionDispatcher {
   init(
     injector: EventInjecting,
     macroRunner: MacroRunner,
-    injectOnRelease: Bool = true
+    injectOnRelease: Bool = true,
+    keyRepeater: KeyRepeater = KeyRepeater()
   ) {
     self.injector = injector
+    self.keyRepeater = keyRepeater
     self.macroRunner = macroRunner
     self.injectOnRelease = injectOnRelease
     self.heldModifiers = macroRunner.heldModifiers
@@ -1378,6 +1393,9 @@ final class ActionDispatcher {
     macroLookup: [UUID: Macro]
   ) {
     let current = profile.flatMap { resolveAction(profile: $0, layer: layer, inputId: inputId) }
+    if state == "released" {
+      keyRepeater.stop(inputId: inputId)
+    }
     if state == "pressed",
        let previous = heldInputs.heldAction(for: inputId),
        previous != current {
@@ -1422,11 +1440,21 @@ final class ActionDispatcher {
       }
       if isDown, let keyModifier = modifier(forUsage: keyCode) {
         heldModifiers.set(inputId: inputId, modifier: keyModifier)
+      } else if isDown, keyCode == Self.capsLockUsage {
+        keyRepeater.stop()
+      } else if isDown {
+        keyRepeater.start(inputId: inputId) { [injector, heldModifiers] in
+          injector.sendKeyRepeat(
+            usage: keyCode,
+            modifiers: mergedModifiers(action.modifiers, with: heldModifiers.activeModifiers())
+          )
+        }
       }
     case .macro:
       guard state == "pressed" else {
         return
       }
+      keyRepeater.stop()
       guard let macroId = action.macroId, let macro = macroLookup[macroId] else {
         return
       }
@@ -1605,7 +1633,12 @@ final class ActionDispatcher {
     }
   }
 
+  func stopKeyRepeat() {
+    keyRepeater.stop()
+  }
+
   func releaseAll() {
+    keyRepeater.stop()
     let held = heldInputs.releaseAll()
     heldModifiers.removeAll()
     lastDpadEffective = nil
@@ -1808,14 +1841,15 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     keyBlocker.unblock()
   }
   var nativeKeysBlocked = false
+  var reportedKeyBlockFailure = false
   var keyBlockTimers: [CFRunLoopTimer] = []
   var keysSeized = false
   var wheelSeized = false
   let daemonRunLoop = CFRunLoopGetCurrent()
-  let openOptions = config.seize
+  let seizesDevice = config.seize && enableOutput == config.enableOutput
+  let openOptions = seizesDevice
     ? IOOptionBits(kIOHIDOptionsTypeSeizeDevice)
     : IOOptionBits(kIOHIDOptionsTypeNone)
-  var seizeFallbackInterfaceCount = 0
   var lastBundleId: String? = nil
   let activeAppState = ActiveAppState()
   let statusPublisher = StatusPublisher()
@@ -1861,6 +1895,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   if let server = startActiveAppServer(state: activeAppState, onUpdate: { newBundleId in
     performOnDaemonRunLoop {
       if newBundleId != lastBundleId {
+        dispatcher.stopKeyRepeat()
         publishStatus(lastEvent: "app switched")
       }
     }
@@ -1875,17 +1910,21 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     enableOutput && (!blocksNativeKeys || keysSeized || nativeKeysBlocked)
   }
 
-  func updateNativeKeyBlock(isLastAttempt: Bool) {
+  func updateNativeKeyBlock(reportsFailure: Bool) {
     let wasBlocked = nativeKeysBlocked
     nativeKeysBlocked = keyBlocker.block()
+    if nativeKeysBlocked {
+      reportedKeyBlockFailure = false
+    }
     if nativeKeysBlocked && !wasBlocked {
       print("The keypad's own keystrokes are blocked.")
     }
     if wasBlocked && !nativeKeysBlocked {
       dispatcher.releaseAll()
     }
-    if isLastAttempt && !remapsKeys() {
-      print("Could not block the keypad's own keystrokes, so its keys are not remapped. Reconnect it or restart the daemon.")
+    if reportsFailure && !remapsKeys() && !reportedKeyBlockFailure {
+      reportedKeyBlockFailure = true
+      print("Could not block the keypad's own keystrokes, so its keys are not remapped. Still trying.")
       publishStatus(lastEvent: "keys not remapped: could not block the keypad's own keystrokes")
     }
   }
@@ -1894,17 +1933,28 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     guard blocksNativeKeys else {
       return
     }
-    keyBlockTimers.forEach(CFRunLoopTimerInvalidate)
-    updateNativeKeyBlock(isLastAttempt: false)
-    let retryDelays = [0.1, 0.25, 0.5, 1, 2, 4]
-    keyBlockTimers = retryDelays.map { delay in
+    stopKeyBlockTimers()
+    updateNativeKeyBlock(reportsFailure: false)
+    keyBlockTimers = [0.1, 0.25, 0.5, 1].map { delay in
       CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + delay, 0, 0, 0) { _ in
-        updateNativeKeyBlock(isLastAttempt: delay == retryDelays.last)
+        updateNativeKeyBlock(reportsFailure: false)
       }
     }
+    keyBlockTimers.append(
+      CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + 2, 2, 0, 0) { _ in
+        updateNativeKeyBlock(reportsFailure: true)
+      }
+    )
     for timer in keyBlockTimers {
       CFRunLoopAddTimer(daemonRunLoop, timer, .commonModes)
     }
+  }
+
+  func stopKeyBlockTimers() {
+    for timer in keyBlockTimers {
+      CFRunLoopTimerInvalidate(timer)
+    }
+    keyBlockTimers.removeAll()
   }
 
   func emit(_ event: InputEvent) {
@@ -2134,10 +2184,9 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   func startWithFallback(_ start: (IOOptionBits) throws -> Void) throws -> Bool {
     do {
       try start(openOptions)
-      return config.seize
+      return seizesDevice
     } catch {
-      if config.seize && config.seizeFallback {
-        seizeFallbackInterfaceCount += 1
+      if seizesDevice && config.seizeFallback {
         try start(IOOptionBits(kIOHIDOptionsTypeNone))
         return false
       } else {
@@ -2166,6 +2215,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     lightingListeners.removeAll()
     openedLightingDeviceKeys.removeAll()
     activeLightingListenerIndex = 0
+    dispatcher.stopKeyRepeat()
     previousKeys.removeAll()
     previousModifiers.removeAll()
     layerHoldTimer?.cancel()
@@ -2209,8 +2259,8 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   func attachListeners(for devices: [HIDDevice]) throws -> Int {
     let deviceByInterface = classifyInterfaces(devices: devices)
     var startedInputListenerCount = 0
-    keysSeized = config.seize
-    wheelSeized = config.seize
+    keysSeized = seizesDevice
+    wheelSeized = seizesDevice
 
     for interfaceIndex in usedInterfaces.sorted() where deviceByInterface[interfaceIndex] == nil {
       print("Mapping references interface \(interfaceIndex), but no matching HID interface was classified.")
@@ -2287,6 +2337,9 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
               let hasLayerNow = modifiers.contains(.leftAlt)
               let hadLayer = previous.contains(.leftAlt)
 
+              if hasLayerNow != hadLayer {
+                dispatcher.stopKeyRepeat()
+              }
               if hasLayerNow && !hadLayer {
                 layerState.beginHold()
                 layerHoldTimer?.cancel()
@@ -2463,7 +2516,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
         }
       }
       if event.becameDisconnected {
-        keyBlockTimers.forEach(CFRunLoopTimerInvalidate)
+        stopKeyBlockTimers()
         nativeKeysBlocked = false
         print("[hid] device disconnected")
       }
@@ -2499,6 +2552,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
       exit(0)
     }
     performOnDaemonRunLoop {
+      stopKeyBlockTimers()
       dispatcher.releaseAll()
       stopDeviceListeners()
       deviceMonitor.stop()
@@ -2532,6 +2586,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     if result.succeeded {
       print("[reload] profiles and macros reloaded")
       performOnDaemonRunLoop {
+        dispatcher.stopKeyRepeat()
         publishStatus(lastEvent: "reloaded profiles/macros")
       }
     } else {
@@ -2542,11 +2597,13 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   }
   reloadSource.resume()
 
-  if seizeFallbackInterfaceCount > 0 {
-    print("Seize failed for \(seizeFallbackInterfaceCount) interface(s); continuing without seize.")
+  if seizesDevice && !keysSeized {
+    print("The keys could not be seized, which macOS allows only as root; continuing without seizing them.")
   }
-  if enableOutput && !wheelSeized {
-    print("The wheel keeps its own scrolling because it could not be seized; other wheel bindings run in addition to it.")
+  if enableOutput {
+    print(wheelSeized
+      ? "The wheel is seized, so it does only what its bindings say."
+      : "The wheel is not seized, so it keeps its own scrolling and click besides any other binding.")
   }
   print("GehennaDaemon running. Ctrl+C to stop.")
   publishStatus(lastEvent: config.enableOutput && !canPostEvents ? "Accessibility permission missing" : "daemon started")

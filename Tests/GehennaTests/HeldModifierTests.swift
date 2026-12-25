@@ -35,6 +35,10 @@ private final class ModifierRecordingEventInjector: EventInjecting, @unchecked S
     }
   }
 
+  func sendKeyRepeat(usage: Int, modifiers: [HIDModifier]?) {
+    sendKey(usage: usage, modifiers: modifiers, isDown: true)
+  }
+
   func sendKeyPress(usage: Int, modifiers: [HIDModifier]?) {
     sendKey(usage: usage, modifiers: modifiers, isDown: true)
     sendKey(usage: usage, modifiers: modifiers, isDown: false)
