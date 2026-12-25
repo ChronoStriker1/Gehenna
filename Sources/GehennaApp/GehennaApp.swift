@@ -26,7 +26,8 @@ enum AppInfo {
 
 private let gehennaDaemonModeFlag = DaemonProcessMatcher.daemonModeFlag
 
-private func daemonModeArgumentsFromCommandLine(_ commandLine: [String] = CommandLine.arguments) -> [String]? {
+private func daemonModeArgumentsFromCommandLine() -> [String]? {
+  let commandLine = CommandLine.arguments
   guard commandLine.contains(gehennaDaemonModeFlag) else {
     return nil
   }
@@ -132,7 +133,7 @@ final class DaemonController: ObservableObject {
     }
   }
 
-  private func daemonLogURL() -> URL? {
+  private func daemonLogURL() -> URL {
     let fm = FileManager.default
     let logsDir = fm.homeDirectoryForCurrentUser
       .appendingPathComponent("Library/Logs/Gehenna", isDirectory: true)
@@ -142,7 +143,7 @@ final class DaemonController: ObservableObject {
 
   private func configureDaemonLogging(for process: Process) {
     releaseDaemonLoggingHandle()
-    guard let logURL = daemonLogURL() else { return }
+    let logURL = daemonLogURL()
     let fm = FileManager.default
     if !fm.fileExists(atPath: logURL.path) {
       fm.createFile(atPath: logURL.path, contents: nil)
@@ -207,18 +208,16 @@ final class DaemonController: ObservableObject {
     !runningDaemonPIDs().isEmpty
   }
 
-  private func hasRequiredPermissions(prompt: Bool) -> Bool {
+  private func hasRequiredPermissions() -> Bool {
     var ok = true
 
     if !CGPreflightListenEventAccess() {
-      if prompt {
-        _ = CGRequestListenEventAccess()
-      }
+      _ = CGRequestListenEventAccess()
       ok = false
     }
 
     let axPromptKey = "AXTrustedCheckOptionPrompt" as CFString
-    let axOptions = [axPromptKey: prompt as CFBoolean] as CFDictionary
+    let axOptions = [axPromptKey: true as CFBoolean] as CFDictionary
     if !AXIsProcessTrustedWithOptions(axOptions) {
       ok = false
     }
@@ -249,18 +248,10 @@ final class DaemonController: ObservableObject {
   }
 
   private static func currentSystemRunAtLoginState() -> Bool {
-    if #available(macOS 13.0, *) {
-      return SMAppService.mainApp.status == .enabled
-    }
-    return false
+    SMAppService.mainApp.status == .enabled
   }
 
   private func applyRunAtLoginPreference(_ enabled: Bool) {
-    guard #available(macOS 13.0, *) else {
-      setStatusMessage("Run at login is unavailable on this macOS version.")
-      return
-    }
-
     do {
       if enabled {
         try SMAppService.mainApp.register()
@@ -300,7 +291,7 @@ final class DaemonController: ObservableObject {
         if bundleId != Bundle.main.bundleIdentifier {
           Task { @MainActor in
             self?.lastExternalBundleId = bundleId
-            self?.writeActiveBundleId(bundleId)
+            self?.sendActiveBundleId(bundleId)
           }
         }
       }
@@ -318,7 +309,7 @@ final class DaemonController: ObservableObject {
   }
 
   func runSeizedDaemon() {
-    if !hasRequiredPermissions(prompt: true) {
+    if !hasRequiredPermissions() {
       setStatusMessage("Grant Input Monitoring + Accessibility for Gehenna, then start daemon again.", forRunningState: false)
       return
     }
@@ -608,15 +599,11 @@ final class DaemonController: ObservableObject {
       publish(\.activeAppStatus, "Active app has no bundle id.")
       return
     }
-    writeActiveBundleId(resolvedId)
-  }
-
-  private func writeActiveBundleId(_ bundleId: String) {
-    publish(\.activeBundleId, bundleId)
-    sendActiveBundleId(bundleId)
+    sendActiveBundleId(resolvedId)
   }
 
   private func sendActiveBundleId(_ bundleId: String) {
+    publish(\.activeBundleId, bundleId)
     let fd: Int32
     do {
       fd = try connectDaemonSocket(path: activeAppSocketPath())
@@ -642,10 +629,7 @@ final class DaemonController: ObservableObject {
   }
 
   func refreshLog() {
-    guard let logURL = daemonLogURL() else {
-      publish(\.logText, "No log found yet.")
-      return
-    }
+    let logURL = daemonLogURL()
     guard let data = try? Data(contentsOf: logURL),
           let text = String(data: data, encoding: .utf8) else {
       publish(\.logText, "No log found yet.")
@@ -657,10 +641,7 @@ final class DaemonController: ObservableObject {
   }
 
   func clearLog() {
-    guard let logURL = daemonLogURL() else {
-      setStatusMessage("Failed to clear log: unable to resolve log path.")
-      return
-    }
+    let logURL = daemonLogURL()
     do {
       try Data().write(to: logURL, options: .atomic)
       logText = ""
@@ -681,17 +662,7 @@ final class DaemonController: ObservableObject {
     let brightness = min(255, max(0, value))
     startupLightingBrightness = brightness
     sendLightingControl(
-      request: DaemonControlRequest(
-        command: "lighting",
-        staticColorHex: nil,
-        brightness: brightness,
-        layer: nil,
-        effect: nil,
-        effectColorHex1: nil,
-        effectColorHex2: nil,
-        effectSpeed: nil,
-        readback: false
-      ),
+      request: DaemonControlRequest(command: "lighting", brightness: brightness),
       successPrefix: "Brightness applied"
     )
   }
@@ -716,14 +687,10 @@ final class DaemonController: ObservableObject {
     sendLightingControl(
       request: DaemonControlRequest(
         command: "lighting",
-        staticColorHex: nil,
-        brightness: nil,
-        layer: nil,
         effect: effect.rawValue,
         effectColorHex1: normalizedColor1,
         effectColorHex2: normalizedColor2,
-        effectSpeed: safeSpeed,
-        readback: false
+        effectSpeed: safeSpeed
       ),
       successPrefix: "Style applied"
     )
@@ -731,17 +698,7 @@ final class DaemonController: ObservableObject {
 
   func lightingDiagnosticsReadback() {
     sendLightingControl(
-      request: DaemonControlRequest(
-        command: "lighting",
-        staticColorHex: nil,
-        brightness: nil,
-        layer: nil,
-        effect: nil,
-        effectColorHex1: nil,
-        effectColorHex2: nil,
-        effectSpeed: nil,
-        readback: true
-      ),
+      request: DaemonControlRequest(command: "lighting", readback: true),
       successPrefix: "Diagnostics"
     )
   }
@@ -842,17 +799,13 @@ final class KeymapPopupWindowController {
       panel.contentView = host
       self.panel = panel
       self.hostingView = host
-    } else {
-      hostingView?.rootView = KeymapPopupView(maxWidth: maxWidth, maxHeight: maxHeight)
-      if let host = hostingView {
-        let fitting = host.fittingSize
-        let width = min(fitting.width, maxWidth)
-        let height = min(fitting.height, maxHeight)
-        host.frame = NSRect(x: 0, y: 0, width: width, height: height)
-        panel?.setContentSize(NSSize(width: width, height: height))
-      } else {
-        panel?.setContentSize(NSSize(width: maxWidth, height: maxHeight))
-      }
+    } else if let host = hostingView {
+      host.rootView = KeymapPopupView(maxWidth: maxWidth, maxHeight: maxHeight)
+      let fitting = host.fittingSize
+      let width = min(fitting.width, maxWidth)
+      let height = min(fitting.height, maxHeight)
+      host.frame = NSRect(x: 0, y: 0, width: width, height: height)
+      panel?.setContentSize(NSSize(width: width, height: height))
     }
 
     if let panel = panel {
@@ -1029,11 +982,8 @@ struct LightingView: View {
         }
         .pickerStyle(.menu)
         Button("Apply Style") {
-          guard let effect = TartarusProLightingEffect.fromString(selectedEffectRaw) else {
-            return
-          }
           controller.applyLightingEffect(
-            effect,
+            selectedEffect,
             color1Hex: liveEffectColor1,
             color2Hex: liveEffectColor2,
             speed: liveEffectSpeed
@@ -3378,12 +3328,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
   private func setupStatusItem() {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    if let image = NSImage(systemSymbolName: "square.grid.3x3", accessibilityDescription: "Gehenna") {
-      image.isTemplate = true
-      item.button?.image = image
-    } else {
-      item.button?.title = "G"
-    }
     let menu = NSMenu()
     menu.addItem(NSMenuItem(title: "Show Gehenna", action: #selector(showApp), keyEquivalent: ""))
     let statusMenu = NSMenuItem(title: "Status: Unknown", action: nil, keyEquivalent: "")
@@ -3401,6 +3345,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     menu.items.forEach { $0.target = self }
     item.menu = menu
     statusItem = item
+    updateStatusIcon(isRunning: false)
     statusMenuItem = statusMenu
     profileMenuItem = profileItem
   }
