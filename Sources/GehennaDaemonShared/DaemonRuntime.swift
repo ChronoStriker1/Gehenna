@@ -30,14 +30,6 @@ struct InputKey: Hashable {
   let modifiers: [HIDModifier]
 }
 
-struct InputEvent {
-  let inputId: String
-  let state: String
-  let value: Int?
-  let layer: Int
-  let layerModifier: Bool
-}
-
 struct RuntimeReloadResult: Equatable {
   let profilesReloaded: Bool
   let macrosReloaded: Bool
@@ -1810,19 +1802,21 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     keyBlockTimers.removeAll()
   }
 
-  func emit(_ event: InputEvent) {
+  func emit(inputId: String, state: String, value: Int? = nil) {
     if config.logInputEvents {
-      if let value = event.value {
-        print("[\(event.state)] \(event.inputId) value=\(value) layer=\(event.layer) mod=\(event.layerModifier)")
+      let layer = effectiveLayer()
+      let layerModifier = layerState.isHolding
+      if let value {
+        print("[\(state)] \(inputId) value=\(value) layer=\(layer) mod=\(layerModifier)")
       } else {
-        print("[\(event.state)] \(event.inputId) layer=\(event.layer) mod=\(event.layerModifier)")
+        print("[\(state)] \(inputId) layer=\(layer) mod=\(layerModifier)")
       }
     }
-    var suffix = event.value != nil ? " value=\(event.value ?? 0)" : ""
+    var suffix = value != nil ? " value=\(value ?? 0)" : ""
     if blocksNativeKeys && !remapsKeys() {
       suffix += " (keys not remapped)"
     }
-    publishStatus(lastEvent: "\(event.inputId) \(event.state)\(suffix)")
+    publishStatus(lastEvent: "\(inputId) \(state)\(suffix)")
   }
 
   func stopLightingTimer() {
@@ -2168,13 +2162,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
               scrollsNatively: !wheelSeized
             ) {
               layerState.recordInput(state: state)
-              emit(InputEvent(
-                inputId: inputId,
-                state: state,
-                value: kind == .axis ? event.intValue : nil,
-                layer: layer,
-                layerModifier: layerState.isHolding
-              ))
+              emit(inputId: inputId, state: state, value: kind == .axis ? event.intValue : nil)
             }
           }, openOptions: options)
         }
@@ -2264,14 +2252,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
 
             for key in pressed {
               if let inputId = lookup[key] {
-                let event = InputEvent(
-                  inputId: inputId,
-                  state: "pressed",
-                  value: nil,
-                  layer: effectiveLayer(),
-                  layerModifier: layerState.isHolding
-                )
-                emit(event)
+                emit(inputId: inputId, state: "pressed")
                 handleAction(inputId: inputId, state: "pressed")
               } else if config.logInputEvents, key.usage != 0 {
                 let reportHex = report.bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
@@ -2281,14 +2262,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
 
             for key in released {
               if let inputId = lookup[key] {
-                let event = InputEvent(
-                  inputId: inputId,
-                  state: "released",
-                  value: nil,
-                  layer: effectiveLayer(),
-                  layerModifier: layerState.isHolding
-                )
-                emit(event)
+                emit(inputId: inputId, state: "released")
                 handleAction(inputId: inputId, state: "released")
               }
             }
