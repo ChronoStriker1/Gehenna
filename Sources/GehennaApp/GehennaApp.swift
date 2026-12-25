@@ -464,7 +464,9 @@ final class DaemonController: ObservableObject {
   }
 
   func reloadConfigs() {
-    sendDaemonSignal("USR1")
+    if statusReader == nil || kill(daemonPID, SIGUSR1) != 0 {
+      sendDaemonSignal("USR1")
+    }
     status = "Reload signal sent."
   }
 
