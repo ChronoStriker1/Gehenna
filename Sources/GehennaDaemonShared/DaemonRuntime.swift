@@ -454,6 +454,8 @@ private func startUnixServer(
   _ = unlink(path)
   let fd = socket(AF_UNIX, SOCK_STREAM, 0)
   if fd < 0 {
+    let code = errno
+    print("Failed to create socket at \(path): \(String(cString: strerror(code))) (errno=\(code))")
     return nil
   }
 
@@ -476,11 +478,18 @@ private func startUnixServer(
     }
   }
   if bindResult != 0 {
+    let code = errno
+    print("Failed to bind socket at \(path): \(String(cString: strerror(code))) (errno=\(code))")
     close(fd)
     return nil
   }
 
-  _ = listen(fd, backlog)
+  if listen(fd, backlog) != 0 {
+    let code = errno
+    print("Failed to listen on socket at \(path): \(String(cString: strerror(code))) (errno=\(code))")
+    close(fd)
+    return nil
+  }
   _ = fcntl(fd, F_SETFL, O_NONBLOCK)
 
   if let pw = sudoInvokingUser() {
