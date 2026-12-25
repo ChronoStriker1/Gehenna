@@ -39,6 +39,19 @@ final class DaemonStatusPresenterTests: XCTestCase {
     XCTAssertEqual(presenter.refresh(isRunning: false, pid: 0), "Stopped")
   }
 
+  func testBriefMessagesExpireButFailuresStay() {
+    var presenter = DaemonStatusPresenter()
+    let start = Date(timeIntervalSince1970: 1000)
+    XCTAssertEqual(presenter.refresh(isRunning: true, pid: 7, now: start), "Running (pid 7)")
+
+    presenter.setMessage("Log copied to clipboard.", now: start)
+    XCTAssertEqual(presenter.refresh(isRunning: true, pid: 7, now: start.addingTimeInterval(9)), "Log copied to clipboard.")
+    XCTAssertEqual(presenter.refresh(isRunning: true, pid: 7, now: start.addingTimeInterval(10)), "Running (pid 7)")
+
+    presenter.setMessage("Failed to start daemon.", forRunningState: false, now: start)
+    XCTAssertEqual(presenter.refresh(isRunning: false, pid: 0, now: start.addingTimeInterval(3600)), "Failed to start daemon.")
+  }
+
   func testLiveStateResetClearsConnectedEventProfileAndPopup() {
     var liveState = DaemonLiveState()
     liveState.apply(

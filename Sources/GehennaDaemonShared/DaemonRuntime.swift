@@ -435,18 +435,22 @@ public struct DaemonStatusPresenter: Equatable, Sendable {
   public private(set) var status: String = "Idle"
   public private(set) var isRunning: Bool = false
   private var stickyForRunningState: Bool? = nil
+  private var expiresAt: Date? = nil
 
   public init() {}
 
-  public mutating func setMessage(_ message: String, forRunningState runningState: Bool? = nil) {
+  public mutating func setMessage(_ message: String, forRunningState runningState: Bool? = nil, now: Date = Date()) {
     status = message
     stickyForRunningState = runningState ?? isRunning
+    expiresAt = runningState == nil ? now.addingTimeInterval(10) : nil
   }
 
-  public mutating func refresh(isRunning running: Bool, pid: pid_t, force: Bool = false) -> String {
+  public mutating func refresh(isRunning running: Bool, pid: pid_t, force: Bool = false, now: Date = Date()) -> String {
     isRunning = running
-    if force || stickyForRunningState == nil || stickyForRunningState != running {
+    let expired = expiresAt.map { now >= $0 } ?? false
+    if force || expired || stickyForRunningState == nil || stickyForRunningState != running {
       stickyForRunningState = nil
+      expiresAt = nil
       status = running ? "Running (pid \(pid))" : "Stopped"
     }
     return status
@@ -1044,10 +1048,6 @@ struct HeldInputs {
     actions[inputId]
   }
 
-  mutating func removeAction(for inputId: String) -> Action? {
-    actions.removeValue(forKey: inputId)
-  }
-
   mutating func releaseAll() -> [Action] {
     let released = actions.keys.sorted().compactMap { actions[$0] }
     actions.removeAll()
@@ -1123,12 +1123,6 @@ final class HeldModifiersTracker: @unchecked Sendable {
   func removeAll() {
     queue.sync {
       entries.removeAll()
-    }
-  }
-
-  func allInputIds() -> [String] {
-    queue.sync {
-      Array(entries.keys)
     }
   }
 
@@ -1494,8 +1488,6 @@ final class ActionDispatcher {
   private var heldInputs = HeldInputs()
   private var lastDpadEffective: String?
   private var pressedValueButtons: Set<String> = []
-  private var activeProfileId: UUID?
-  private var activeLayer: Int?
 
   init(
     injector: EventInjecting,
@@ -1506,49 +1498,6 @@ final class ActionDispatcher {
     self.macroRunner = macroRunner
     self.injectOnRelease = injectOnRelease
     self.heldModifiers = macroRunner.heldModifiers
-  }
-
-  private func syncContext(profile: LayeredProfile?, layer: Int) {
-    let nextProfileId = profile?.id
-    if let activeProfileId, activeProfileId != nextProfileId {
-      releaseHeldModifiers()
-    } else if let activeLayer, activeLayer != layer {
-      releaseHeldModifiers()
-    }
-    activeProfileId = nextProfileId
-    activeLayer = layer
-  }
-
-  func handleContextChange(profileId: UUID?, layer: Int) {
-    let changed = (activeProfileId != nil && activeProfileId != profileId)
-      || (activeLayer != nil && activeLayer != layer)
-    activeProfileId = profileId
-    activeLayer = layer
-    if changed {
-      releaseHeldModifiers()
-    }
-  }
-
-  func releaseHeldModifiers() {
-    let modifierInputIds = heldModifiers.allInputIds().sorted()
-    guard !modifierInputIds.isEmpty else {
-      return
-    }
-    for inputId in modifierInputIds {
-      heldModifiers.remove(inputId: inputId)
-      guard let action = heldInputs.removeAction(for: inputId),
-            action.type == .key,
-            injectOnRelease,
-            let keyCode = action.keyCode else {
-        continue
-      }
-      let remaining = heldModifiers.activeModifiers()
-      injector.sendKey(
-        usage: keyCode,
-        modifiers: mergedModifiers(action.modifiers, with: remaining),
-        isDown: false
-      )
-    }
   }
 
   private func effectiveDpadInput() -> String? {
@@ -1666,7 +1615,6 @@ final class ActionDispatcher {
     profile: LayeredProfile?,
     macroLookup: [UUID: Macro]
   ) {
-    syncContext(profile: profile, layer: layer)
     let dpadMode = profile?.dpadMode ?? .fourWay
     if handleDpad(inputId: inputId, state: state, mode: dpadMode, layer: layer, profile: profile, macroLookup: macroLookup) {
       return
@@ -1681,7 +1629,6 @@ final class ActionDispatcher {
     profile: LayeredProfile?,
     macroLookup: [UUID: Macro]
   ) {
-    syncContext(profile: profile, layer: layer)
     guard let profile else {
       return
     }
@@ -2047,9 +1994,6 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   if let server = startActiveAppServer(state: activeAppState, onUpdate: { newBundleId in
     performOnDaemonRunLoop {
       if newBundleId != lastBundleId {
-        let (profilesConfig, _) = runtime.snapshot()
-        let profile = resolveProfile(config: profilesConfig, bundleId: newBundleId)
-        dispatcher.handleContextChange(profileId: profile?.id, layer: effectiveLayer())
         publishStatus(lastEvent: "app switched")
       }
     }
@@ -2528,9 +2472,6 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
 
               if hasLayerNow && !hadLayer {
                 layerState.beginHold()
-                let (profilesConfig, _) = runtime.snapshot()
-                let profile = resolveProfile(config: profilesConfig, bundleId: activeAppState.get())
-                dispatcher.handleContextChange(profileId: profile?.id, layer: effectiveLayer())
                 layerHoldTimer?.cancel()
                 let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
                 timer.schedule(deadline: .now() + 5.0)
@@ -2552,9 +2493,6 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
                 layerHoldTimer?.cancel()
                 layerHoldTimer = nil
                 let holdOutcome = layerState.endHold()
-                let (profilesConfig, _) = runtime.snapshot()
-                let profile = resolveProfile(config: profilesConfig, bundleId: activeAppState.get())
-                dispatcher.handleContextChange(profileId: profile?.id, layer: effectiveLayer())
                 if holdOutcome.toggled {
                   if config.logInputEvents {
                     print("[layer] switched to \(layerState.currentLayer)")
@@ -2801,7 +2739,6 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     if result.succeeded {
       print("[reload] profiles and macros reloaded")
       performOnDaemonRunLoop {
-        dispatcher.releaseHeldModifiers()
         publishStatus(lastEvent: "reloaded profiles/macros")
       }
     } else {

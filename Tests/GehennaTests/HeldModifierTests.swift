@@ -158,7 +158,7 @@ final class HeldModifierTests: XCTestCase {
     ])
   }
 
-  func testProfileChangeReleasesHeldModifierAndStopsApplyingIt() {
+  func testHeldModifierKeepsApplyingAfterProfileChangeUntilReleased() {
     let injector = ModifierRecordingEventInjector()
     let runner = MacroRunner(injector: injector)
     let dispatcher = ActionDispatcher(injector: injector, macroRunner: runner)
@@ -183,20 +183,19 @@ final class HeldModifierTests: XCTestCase {
     )
 
     dispatcher.handleAction(inputId: "k16", state: "pressed", layer: 1, profile: profileA, macroLookup: [:])
-    dispatcher.handleContextChange(profileId: profileB.id, layer: 1)
     dispatcher.handleAction(inputId: "k12", state: "pressed", layer: 1, profile: profileB, macroLookup: [:])
     dispatcher.handleAction(inputId: "k12", state: "released", layer: 1, profile: profileB, macroLookup: [:])
     dispatcher.handleAction(inputId: "k16", state: "released", layer: 1, profile: profileB, macroLookup: [:])
 
     XCTAssertEqual(injector.keyEvents, [
       .init(usage: 225, modifiers: [], isDown: true),
-      .init(usage: 225, modifiers: [], isDown: false),
-      .init(usage: 4, modifiers: [], isDown: true),
-      .init(usage: 4, modifiers: [], isDown: false)
+      .init(usage: 4, modifiers: [.leftShift], isDown: true),
+      .init(usage: 4, modifiers: [.leftShift], isDown: false),
+      .init(usage: 225, modifiers: [], isDown: false)
     ])
   }
 
-  func testLayerChangeReleasesHeldModifierAndStopsApplyingIt() {
+  func testHeldModifierKeepsApplyingAfterLayerChangeUntilReleased() {
     let injector = ModifierRecordingEventInjector()
     let runner = MacroRunner(injector: injector)
     let dispatcher = ActionDispatcher(injector: injector, macroRunner: runner)
@@ -221,9 +220,9 @@ final class HeldModifierTests: XCTestCase {
 
     XCTAssertEqual(injector.keyEvents, [
       .init(usage: 225, modifiers: [], isDown: true),
-      .init(usage: 225, modifiers: [], isDown: false),
-      .init(usage: 5, modifiers: [], isDown: true),
-      .init(usage: 5, modifiers: [], isDown: false)
+      .init(usage: 5, modifiers: [.leftShift], isDown: true),
+      .init(usage: 5, modifiers: [.leftShift], isDown: false),
+      .init(usage: 225, modifiers: [], isDown: false)
     ])
   }
 
