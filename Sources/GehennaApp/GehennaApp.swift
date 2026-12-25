@@ -3431,7 +3431,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       DispatchQueue.global(qos: .userInitiated).async {
         let code = runGehennaDaemon(arguments: daemonArgs)
         DispatchQueue.main.async {
-          NSApp.terminate(nil)
           Darwin.exit(code)
         }
       }
