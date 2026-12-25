@@ -230,11 +230,7 @@ final class DaemonController: ObservableObject {
     startMinimized = UserDefaults.standard.bool(forKey: AppSettingKey.startMinimized)
     autoStartDaemon = UserDefaults.standard.bool(forKey: AppSettingKey.autoStartDaemon)
     closeToTray = UserDefaults.standard.bool(forKey: AppSettingKey.closeToTray)
-    if let storedRunAtLogin = UserDefaults.standard.object(forKey: AppSettingKey.runAtLogin) as? Bool {
-      runAtLogin = storedRunAtLogin
-    } else {
-      runAtLogin = Self.currentSystemRunAtLoginState()
-    }
+    runAtLogin = Self.currentSystemRunAtLoginState()
     hideDockIcon = UserDefaults.standard.bool(forKey: AppSettingKey.hideDockIcon)
     logInputEvents = UserDefaults.standard.bool(forKey: AppSettingKey.logInputEvents)
     let storedBrightness = UserDefaults.standard.object(forKey: AppSettingKey.startupLightingBrightness) as? Int
@@ -254,12 +250,7 @@ final class DaemonController: ObservableObject {
 
   private static func currentSystemRunAtLoginState() -> Bool {
     if #available(macOS 13.0, *) {
-      switch SMAppService.mainApp.status {
-      case .enabled, .requiresApproval:
-        return true
-      default:
-        return false
-      }
+      return SMAppService.mainApp.status == .enabled
     }
     return false
   }
@@ -277,7 +268,11 @@ final class DaemonController: ObservableObject {
         try SMAppService.mainApp.unregister()
       }
       syncRunAtLoginFromSystem()
-      setStatusMessage(enabled ? "Run at login enabled." : "Run at login disabled.")
+      if enabled && SMAppService.mainApp.status == .requiresApproval {
+        setStatusMessage("Approve Gehenna in System Settings > Login Items to run at login.")
+      } else {
+        setStatusMessage(enabled ? "Run at login enabled." : "Run at login disabled.")
+      }
     } catch {
       setStatusMessage("Failed to update run at login: \(error.localizedDescription)")
       syncRunAtLoginFromSystem()
