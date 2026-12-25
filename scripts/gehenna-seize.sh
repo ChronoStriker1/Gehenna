@@ -108,11 +108,6 @@ if [ "$(/usr/bin/id -u)" -ne 0 ]; then
     if /usr/bin/sudo -n "$0" --sudo-probe >/dev/null 2>&1; then
       exec /usr/bin/sudo -n "$0" "$@"
     fi
-    if [ "${GEHENNA_REQUIRE_SUDO:-0}" = "1" ]; then
-      echo "sudo required: run 'sudo $0' once or add a sudoers rule."
-      echo "If this runs from the GUI, also add: Defaults:chronostriker1 !requiretty"
-      exit 1
-    fi
     echo "sudo unavailable; continuing without sudo."
   fi
 fi
@@ -175,7 +170,6 @@ fi
 
 cd "$RUNTIME_ROOT"
 
-# Preserve daemon exit status so GUI can detect failure and run fallback startup logic.
 if [ "$(/usr/bin/id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "${GEHENNA_RUN_DAEMON_AS_SUDO_USER:-1}" = "1" ]; then
   exec /usr/bin/sudo -n -u "$SUDO_USER" -- \
     "$BIN_PATH" --enable-output --seize $SEIZE_FALLBACK_ARG $LOG_ARGS "$@" >> "$LOG_FILE" 2>&1

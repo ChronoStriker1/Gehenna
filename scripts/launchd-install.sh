@@ -30,6 +30,5 @@ ESCAPED_LOG="$(printf '%s\n' "$LOG_FILE" | /usr/bin/sed 's/[\\/&]/\\&/g')"
 
 launchctl unload "$PLIST_DEST" >/dev/null 2>&1 || true
 launchctl load "$PLIST_DEST"
-launchctl start com.gehenna.daemon || true
 
 echo "Installed LaunchAgent at $PLIST_DEST"

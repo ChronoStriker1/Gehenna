@@ -61,18 +61,9 @@ check_exec "$SCRIPTS_DIR/gehenna-stop.sh"
 check_exec "$SCRIPTS_DIR/gehenna-reload.sh"
 
 DAEMON_BIN=""
-for CANDIDATE in \
-  "$CONTENTS/MacOS/GehennaDaemon" \
-  "$CONTENTS/.build/arm64-apple-macosx/debug/GehennaDaemon" \
-  "$CONTENTS/.build/arm64-apple-macosx/release/GehennaDaemon"
-do
-  if [ -x "$CANDIDATE" ]; then
-    DAEMON_BIN="$CANDIDATE"
-    break
-  fi
-done
-
-if [ -z "$DAEMON_BIN" ] && [ -d "$CONTENTS/.build" ]; then
+if [ -x "$CONTENTS/MacOS/GehennaDaemon" ]; then
+  DAEMON_BIN="$CONTENTS/MacOS/GehennaDaemon"
+elif [ -d "$CONTENTS/.build" ]; then
   DAEMON_BIN="$(/usr/bin/find "$CONTENTS/.build" -type f -name GehennaDaemon -perm -u+x 2>/dev/null | /usr/bin/head -n 1 || true)"
 fi
 [ -n "$DAEMON_BIN" ] || fail "GehennaDaemon binary not found in app bundle"
