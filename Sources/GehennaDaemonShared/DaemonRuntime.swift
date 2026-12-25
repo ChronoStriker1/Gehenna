@@ -1856,8 +1856,8 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   var keymapPopupToken = 0
   var layerHoldTimer: DispatchSourceTimer?
   var keymapPopupVisible = false
-  var lightingListeners: [HIDInputListener] = []
-  var activeLightingListenerIndex = 0
+  let lightingChannel = LightingChannel(logInputEvents: config.logInputEvents)
+  var lightingTimer: CFRunLoopTimer?
 
   if config.enableOutput && profiles == nil {
     print("Output enabled but no profiles loaded. Output will remain disabled.")
@@ -1972,45 +1972,41 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     publishStatus(lastEvent: "\(event.inputId) \(event.state)\(suffix)")
   }
 
-  @discardableResult
-  func writeLightingReport(_ request: [UInt8], eventName: String) -> [UInt8]? {
+  func stopLightingTimer() {
+    if let timer = lightingTimer {
+      CFRunLoopTimerInvalidate(timer)
+      lightingTimer = nil
+    }
+  }
+
+  func scheduleConfiguredLighting() {
     guard config.enableLighting else {
-      return nil
+      return
     }
-    guard !lightingListeners.isEmpty else {
-      return nil
+    stopLightingTimer()
+    let timer = CFRunLoopTimerCreateWithHandler(
+      kCFAllocatorDefault,
+      CFAbsoluteTimeGetCurrent() + 1,
+      0,
+      0,
+      0
+    ) { _ in
+      lightingTimer = nil
+      applyConfiguredLighting()
     }
-
-    var lastError: Error?
-    for offset in 0..<lightingListeners.count {
-      let index = (activeLightingListenerIndex + offset) % lightingListeners.count
-      let listener = lightingListeners[index]
-      do {
-        try listener.setReport(type: .feature, reportId: 0, bytes: request)
-        let response = try listener.getReport(
-          type: .feature,
-          reportId: 0,
-          length: TartarusProLightingProtocol.reportLength
-        )
-        activeLightingListenerIndex = index
-        if !TartarusProLightingProtocol.isSuccessfulResponse(response), config.logInputEvents {
-          print("[lighting] \(eventName) non-success status=\(response.first ?? 0)")
-        }
-        return response
-      } catch {
-        lastError = error
-      }
-    }
-
-    if let lastError {
-      print("Lighting transport error: \(lastError.localizedDescription)")
-    }
-    return nil
+    lightingTimer = timer
+    CFRunLoopAddTimer(daemonRunLoop, timer, .commonModes)
   }
 
   func applyLayerLighting(_ layer: Int) {
-    let request = TartarusProLightingProtocol.profileIndicatorReport(layer: layer)
-    writeLightingReport(request, eventName: "layer=\(layer)")
+    guard config.enableLighting else {
+      return
+    }
+    let request = LightingRequest(
+      bytes: TartarusProLightingProtocol.profileIndicatorReport(layer: layer),
+      eventName: "layer=\(layer)"
+    )
+    lightingChannel.sendInBackground([request])
   }
 
   func lightingEffectPayload(
@@ -2040,7 +2036,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     guard config.enableLighting else {
       return DaemonControlResponse(ok: false, message: "Lighting is disabled in daemon config.", readbackHex: nil)
     }
-    guard !lightingListeners.isEmpty else {
+    guard lightingChannel.hasTransports else {
       return DaemonControlResponse(ok: false, message: "No lighting interface is open.", readbackHex: nil)
     }
 
@@ -2052,7 +2048,9 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
         return DaemonControlResponse(ok: false, message: "Invalid brightness \(brightness).", readbackHex: nil)
       }
       let packet = TartarusProLightingProtocol.brightnessReport(value: UInt8(brightness))
-      guard let response = writeLightingReport(packet, eventName: "control brightness=\(brightness)") else {
+      guard let response = lightingChannel.sendAndWait(
+        LightingRequest(bytes: packet, eventName: "control brightness=\(brightness)")
+      ) else {
         return DaemonControlResponse(ok: false, message: "Failed to write brightness packet.", readbackHex: nil)
       }
       summary.append("brightness=\(brightness) status=\(response.first ?? 0)")
@@ -2063,7 +2061,9 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
         return DaemonControlResponse(ok: false, message: "Invalid static color '\(staticColorHex)'.", readbackHex: nil)
       }
       let packet = TartarusProLightingProtocol.staticEffectReport(color: color)
-      guard let response = writeLightingReport(packet, eventName: "control static=\(staticColorHex)") else {
+      guard let response = lightingChannel.sendAndWait(
+        LightingRequest(bytes: packet, eventName: "control static=\(staticColorHex)")
+      ) else {
         return DaemonControlResponse(ok: false, message: "Failed to write static color packet.", readbackHex: nil)
       }
       summary.append(
@@ -2077,7 +2077,9 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
       }
       let color = TartarusProLightingColor.layerIndicator(layer: layer)
       let packet = TartarusProLightingProtocol.profileIndicatorReport(layer: layer)
-      guard let response = writeLightingReport(packet, eventName: "control layer=\(layer)") else {
+      guard let response = lightingChannel.sendAndWait(
+        LightingRequest(bytes: packet, eventName: "control layer=\(layer)")
+      ) else {
         return DaemonControlResponse(ok: false, message: "Failed to write layer indicator packet.", readbackHex: nil)
       }
       summary.append(
@@ -2103,9 +2105,11 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
         color2: color2,
         speed: request.effectSpeed
       )
-      guard let response = writeLightingReport(
-        payload.packet,
-        eventName: "control effect=\(effect.rawValue) color1=\(payload.color1Hex) color2=\(payload.color2Hex) speed=\(payload.speed)"
+      guard let response = lightingChannel.sendAndWait(
+        LightingRequest(
+          bytes: payload.packet,
+          eventName: "control effect=\(effect.rawValue) color1=\(payload.color1Hex) color2=\(payload.color2Hex) speed=\(payload.speed)"
+        )
       ) else {
         return DaemonControlResponse(ok: false, message: "Failed to write effect packet.", readbackHex: nil)
       }
@@ -2116,7 +2120,9 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
 
     if request.readback == true {
       let packet = TartarusProLightingProtocol.getStaticEffectReport()
-      guard let response = writeLightingReport(packet, eventName: "control readback") else {
+      guard let response = lightingChannel.sendAndWait(
+        LightingRequest(bytes: packet, eventName: "control readback")
+      ) else {
         return DaemonControlResponse(ok: false, message: "Failed to read back static color.", readbackHex: nil)
       }
       if let color = TartarusProLightingProtocol.parseStaticColor(from: response) {
@@ -2204,6 +2210,8 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   }
 
   func stopDeviceListeners() {
+    stopLightingTimer()
+    lightingChannel.replaceTransports([])
     for listener in inputListeners {
       listener.stop()
     }
@@ -2212,9 +2220,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
     }
     inputListeners.removeAll()
     valueListeners.removeAll()
-    lightingListeners.removeAll()
     openedLightingDeviceKeys.removeAll()
-    activeLightingListenerIndex = 0
     dispatcher.stopKeyRepeat()
     previousKeys.removeAll()
     previousModifiers.removeAll()
@@ -2225,40 +2231,57 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   }
 
   func applyConfiguredLighting() {
-    if config.enableLighting, let brightness = config.lightingBrightness {
-      let request = TartarusProLightingProtocol.brightnessReport(value: brightness)
-      writeLightingReport(request, eventName: "brightness=\(brightness)")
+    guard config.enableLighting else {
+      return
     }
-
-    if config.enableLighting, let staticColor = config.lightingStaticColor {
-      let request = TartarusProLightingProtocol.staticEffectReport(color: staticColor)
-      writeLightingReport(
-        request,
-        eventName: "startup static=\(String(format: "%02X%02X%02X", staticColor.r, staticColor.g, staticColor.b))"
+    var requests: [LightingRequest] = []
+    if let brightness = config.lightingBrightness {
+      requests.append(
+        LightingRequest(
+          bytes: TartarusProLightingProtocol.brightnessReport(value: brightness),
+          eventName: "brightness=\(brightness)"
+        )
       )
     }
 
-    if config.enableLighting, let effect = config.lightingEffect {
+    if let staticColor = config.lightingStaticColor {
+      requests.append(
+        LightingRequest(
+          bytes: TartarusProLightingProtocol.staticEffectReport(color: staticColor),
+          eventName: "startup static=\(String(format: "%02X%02X%02X", staticColor.r, staticColor.g, staticColor.b))"
+        )
+      )
+    }
+
+    if let effect = config.lightingEffect {
       let payload = lightingEffectPayload(
         effect: effect,
         color1: config.lightingEffectColor1,
         color2: config.lightingEffectColor2,
         speed: config.lightingEffectSpeed.map { Int($0) }
       )
-      writeLightingReport(
-        payload.packet,
-        eventName: "startup effect=\(effect.rawValue) color1=\(payload.color1Hex) color2=\(payload.color2Hex) speed=\(payload.speed)"
+      requests.append(
+        LightingRequest(
+          bytes: payload.packet,
+          eventName: "startup effect=\(effect.rawValue) color1=\(payload.color1Hex) color2=\(payload.color2Hex) speed=\(payload.speed)"
+        )
       )
     }
 
-    if config.enableLighting {
-      applyLayerLighting(layerState.currentLayer)
-    }
+    let layer = layerState.currentLayer
+    requests.append(
+      LightingRequest(
+        bytes: TartarusProLightingProtocol.profileIndicatorReport(layer: layer),
+        eventName: "layer=\(layer)"
+      )
+    )
+    lightingChannel.sendInBackground(requests)
   }
 
   func attachListeners(for devices: [HIDDevice]) throws -> Int {
     let deviceByInterface = classifyInterfaces(devices: devices)
     var startedInputListenerCount = 0
+    var lightingTransports: [any LightingTransport] = []
     keysSeized = seizesDevice
     wheelSeized = seizesDevice
 
@@ -2432,7 +2455,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
         keysSeized = keysSeized && seized
         let featureIds = device.reportIDs(for: .feature)
         if !featureIds.isEmpty {
-          lightingListeners.append(listener)
+          lightingTransports.append(listener)
           openedLightingDeviceKeys.insert(lightingDeviceKey(device))
         }
         inputListeners.append(listener)
@@ -2444,15 +2467,14 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
       return 0
     }
 
-    if config.enableLighting && lightingListeners.isEmpty {
+    if config.enableLighting && lightingTransports.isEmpty {
       for device in devices {
         let deviceKey = lightingDeviceKey(device)
         guard !openedLightingDeviceKeys.contains(deviceKey) else {
           continue
         }
         let featureIds = device.reportIDs(for: .feature)
-        let maxFeatureSize = device.maxReportSize(for: .feature)
-        guard !featureIds.isEmpty || maxFeatureSize > 0 else {
+        guard !featureIds.isEmpty else {
           continue
         }
 
@@ -2461,7 +2483,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
           try startWithFallback { options in
             try listener.start(handler: { _ in }, openOptions: options)
           }
-          lightingListeners.append(listener)
+          lightingTransports.append(listener)
           inputListeners.append(listener)
           openedLightingDeviceKeys.insert(deviceKey)
           if config.logInputEvents {
@@ -2477,7 +2499,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
       }
     }
 
-    applyConfiguredLighting()
+    lightingChannel.replaceTransports(lightingTransports)
     return startedInputListenerCount
   }
 
@@ -2488,12 +2510,16 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
       }
       activeDevices.append(device)
       stopDeviceListeners()
+      var startedListeners = 0
       do {
-        _ = try attachListeners(for: activeDevices)
+        startedListeners = try attachListeners(for: activeDevices)
       } catch {
         print("[hid] failed to reopen listeners on device connect: \(error.localizedDescription)")
       }
       startNativeKeyBlock()
+      if startedListeners > 0 {
+        scheduleConfiguredLighting()
+      }
       if event.becameConnected {
         print("[hid] device connected")
       }
@@ -2510,7 +2536,9 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
       stopDeviceListeners()
       if event.shouldReopenListeners {
         do {
-          _ = try attachListeners(for: activeDevices)
+          if try attachListeners(for: activeDevices) > 0 {
+            scheduleConfiguredLighting()
+          }
         } catch {
           print("[hid] failed to reopen remaining listeners after disconnect: \(error.localizedDescription)")
         }
@@ -2608,6 +2636,7 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
   print("GehennaDaemon running. Ctrl+C to stop.")
   publishStatus(lastEvent: config.enableOutput && !canPostEvents ? "Accessibility permission missing" : "daemon started")
   startNativeKeyBlock()
+  scheduleConfiguredLighting()
   CFRunLoopRun()
 }
 
