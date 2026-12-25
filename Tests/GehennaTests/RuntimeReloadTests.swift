@@ -100,4 +100,37 @@ final class RuntimeReloadTests: XCTestCase {
     XCTAssertTrue(result.succeeded)
     XCTAssertEqual(runtime.snapshot().1[sharedId]?.name, "Second")
   }
+
+  func testStartupOptionalConfigsIgnoresMissingFilesAndReportsDecodeErrors() throws {
+    let missingResult = loadStartupOptionalConfigs(
+      loadProfiles: { throw ConfigFileError.fileNotFound(kind: "Profiles") },
+      loadMacros: { throw ConfigFileError.fileNotFound(kind: "Macros") }
+    )
+    XCTAssertNil(missingResult.profiles)
+    XCTAssertEqual(missingResult.macros, MacroLibrary(macros: []))
+    XCTAssertNil(missingResult.profilesError)
+    XCTAssertNil(missingResult.macrosError)
+
+    let badProfilesURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("gehenna-startup-bad-profiles-\(UUID().uuidString).json")
+    let badMacrosURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("gehenna-startup-bad-macros-\(UUID().uuidString).json")
+    defer {
+      try? FileManager.default.removeItem(at: badProfilesURL)
+      try? FileManager.default.removeItem(at: badMacrosURL)
+    }
+    try "{ \"version\": 1, \"profiles\": [ }".data(using: .utf8)?.write(to: badProfilesURL)
+    try "{ \"macros\": [ }".data(using: .utf8)?.write(to: badMacrosURL)
+
+    let malformedResult = loadStartupOptionalConfigs(
+      loadProfiles: { try JSONConfigLoader.load(ProfilesConfig.self, from: badProfilesURL, kind: "Profiles") },
+      loadMacros: { try JSONConfigLoader.load(MacroLibrary.self, from: badMacrosURL, kind: "Macros") }
+    )
+    XCTAssertNil(malformedResult.profiles)
+    XCTAssertEqual(malformedResult.macros, MacroLibrary(macros: []))
+    XCTAssertNotNil(malformedResult.profilesError)
+    XCTAssertNotNil(malformedResult.macrosError)
+    XCTAssertTrue(malformedResult.profilesError?.contains("Failed to decode profiles file") == true)
+    XCTAssertTrue(malformedResult.macrosError?.contains("Failed to decode macros file") == true)
+  }
 }

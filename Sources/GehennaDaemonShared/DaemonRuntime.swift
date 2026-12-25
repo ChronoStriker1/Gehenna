@@ -2484,6 +2484,45 @@ func classifyInterfaces(devices: [HIDDevice]) -> [Int: HIDDevice] {
   return result
 }
 
+struct StartupConfigLoadResult: Equatable {
+  let profiles: ProfilesConfig?
+  let macros: MacroLibrary
+  let profilesError: String?
+  let macrosError: String?
+}
+
+func loadStartupOptionalConfigs(
+  loadProfiles: () throws -> ProfilesConfig,
+  loadMacros: () throws -> MacroLibrary
+) -> StartupConfigLoadResult {
+  var profiles: ProfilesConfig?
+  var profilesError: String?
+  do {
+    profiles = try loadProfiles()
+  } catch ConfigFileError.fileNotFound {
+    profiles = nil
+  } catch {
+    profilesError = error.localizedDescription
+  }
+
+  var macros = MacroLibrary(macros: [])
+  var macrosError: String?
+  do {
+    macros = try loadMacros()
+  } catch ConfigFileError.fileNotFound {
+    macros = MacroLibrary(macros: [])
+  } catch {
+    macrosError = error.localizedDescription
+  }
+
+  return StartupConfigLoadResult(
+    profiles: profiles,
+    macros: macros,
+    profilesError: profilesError,
+    macrosError: macrosError
+  )
+}
+
 public func runGehennaDaemon(arguments: [String] = CommandLine.arguments) -> Int32 {
   _ = signal(SIGPIPE, SIG_IGN)
   setbuf(stdout, nil)
@@ -2495,8 +2534,18 @@ public func runGehennaDaemon(arguments: [String] = CommandLine.arguments) -> Int
   do {
     let mapping = try loadMapping(config: config)
     print("Loaded mapping: \(mapping.layout.name) for \(mapping.device.name)")
-    let profiles = try? loadProfiles(config: config)
-    let macros = (try? loadMacros(config: config)) ?? MacroLibrary(macros: [])
+    let startupConfigs = loadStartupOptionalConfigs(
+      loadProfiles: { try loadProfiles(config: config) },
+      loadMacros: { try loadMacros(config: config) }
+    )
+    if let profilesError = startupConfigs.profilesError {
+      print("Failed to load profiles: \(profilesError)")
+    }
+    if let macrosError = startupConfigs.macrosError {
+      print("Failed to load macros: \(macrosError)")
+    }
+    let profiles = startupConfigs.profiles
+    let macros = startupConfigs.macros
     if profiles != nil {
       print("Loaded profiles.")
     } else {
