@@ -2510,7 +2510,7 @@ struct MacroEditorSheet: View {
           .foregroundStyle(.secondary)
       } else {
         ScrollView {
-          VStack(alignment: .leading, spacing: 8) {
+          LazyVStack(alignment: .leading, spacing: 8) {
             ForEach(Array(steps.indices), id: \.self) { index in
               macroStepRow(index: index)
             }
