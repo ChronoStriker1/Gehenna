@@ -73,6 +73,24 @@ if [ "${GEHENNA_SEIZE_FALLBACK:-1}" = "1" ]; then
   SEIZE_FALLBACK_ARG="--seize-fallback"
 fi
 
+RUNTIME_ROOT="$(resolve_runtime_root)"
+
+if [ "${GEHENNA_CHECK_ONLY:-0}" = "1" ]; then
+  BIN_PATH="$(resolve_daemon_bin || true)"
+  if [ -z "$BIN_PATH" ] || [ ! -x "$BIN_PATH" ]; then
+    echo "GehennaDaemon binary not found. Expected one of:"
+    echo "  $ROOT_DIR/.build/*/{debug,release}/GehennaDaemon"
+    echo "  $PARENT_ROOT/.build/*/{debug,release}/GehennaDaemon"
+    echo "  $ROOT_DIR/MacOS/GehennaDaemon"
+    echo "  $PARENT_ROOT/MacOS/GehennaDaemon"
+    exit 1
+  fi
+  echo "runtime_root=$RUNTIME_ROOT"
+  echo "daemon_bin=$BIN_PATH"
+  echo "log_file=$LOG_FILE"
+  exit 0
+fi
+
 if [ "$(/usr/bin/id -u)" -ne 0 ]; then
   if [ "${GEHENNA_SKIP_SUDO:-0}" != "1" ]; then
     if /usr/bin/sudo -n "$0" --sudo-probe >/dev/null 2>&1; then
@@ -87,7 +105,6 @@ if [ "$(/usr/bin/id -u)" -ne 0 ]; then
   fi
 fi
 
-RUNTIME_ROOT="$(resolve_runtime_root)"
 mkdir -p "$LOG_DIR"
  : > "$LOG_FILE"
 if [ -n "${SUDO_USER:-}" ]; then
@@ -132,12 +149,6 @@ if [ -z "$BIN_PATH" ] || [ ! -x "$BIN_PATH" ]; then
 fi
 
 cd "$RUNTIME_ROOT"
-if [ "${GEHENNA_CHECK_ONLY:-0}" = "1" ]; then
-  echo "runtime_root=$RUNTIME_ROOT"
-  echo "daemon_bin=$BIN_PATH"
-  echo "log_file=$LOG_FILE"
-  exit 0
-fi
 
 # Preserve daemon exit status so GUI can detect failure and run fallback startup logic.
 if [ "$(/usr/bin/id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "${GEHENNA_RUN_DAEMON_AS_SUDO_USER:-1}" = "1" ]; then
