@@ -50,6 +50,7 @@ final class DaemonController: ObservableObject {
   @Published var activeAppStatus: String? = nil
   @Published var showKeymapPopup = false
 
+  private var statusPresenter = DaemonStatusPresenter()
   private var lastExternalBundleId: String? = nil
   private var workspaceObserver: NSObjectProtocol? = nil
   private var statusReader: DispatchSourceRead? = nil
@@ -265,7 +266,7 @@ final class DaemonController: ObservableObject {
 
   private func applyRunAtLoginPreference(_ enabled: Bool) {
     guard #available(macOS 13.0, *) else {
-      status = "Run at login is unavailable on this macOS version."
+      setStatusMessage("Run at login is unavailable on this macOS version.")
       return
     }
 
@@ -276,9 +277,9 @@ final class DaemonController: ObservableObject {
         try SMAppService.mainApp.unregister()
       }
       syncRunAtLoginFromSystem()
-      status = enabled ? "Run at login enabled." : "Run at login disabled."
+      setStatusMessage(enabled ? "Run at login enabled." : "Run at login disabled.")
     } catch {
-      status = "Failed to update run at login: \(error.localizedDescription)"
+      setStatusMessage("Failed to update run at login: \(error.localizedDescription)")
       syncRunAtLoginFromSystem()
     }
   }
@@ -323,18 +324,18 @@ final class DaemonController: ObservableObject {
 
   func runSeizedDaemon() {
     if !hasRequiredPermissions(prompt: true) {
-      status = "Grant Input Monitoring + Accessibility for Gehenna, then start daemon again."
+      setStatusMessage("Grant Input Monitoring + Accessibility for Gehenna, then start daemon again.", forRunningState: false)
       return
     }
 
     if daemonLaunchTask?.isRunning == true || hasRunningDaemonProcess() {
-      status = "Daemon already running."
+      setStatusMessage("Daemon already running.", forRunningState: true)
       refreshStatus()
       return
     }
 
     guard let executableURL = Bundle.main.executableURL else {
-      status = "Missing app executable."
+      setStatusMessage("Missing app executable.", forRunningState: false)
       return
     }
     let root = repoRoot()
@@ -355,7 +356,7 @@ final class DaemonController: ObservableObject {
           self?.daemonLaunchTask = nil
         }
         if task.terminationStatus != 0, self?.isStoppingDaemon == false {
-          self?.status = "Seized start failed (exit \(task.terminationStatus)); trying non-seized mode."
+          self?.setStatusMessage("Seized start failed (exit \(task.terminationStatus)); trying non-seized mode.", forRunningState: false)
           self?.runDaemonWithoutSeize()
         }
         self?.refreshStatus()
@@ -363,7 +364,7 @@ final class DaemonController: ObservableObject {
       }
     }
 
-    status = "Launching daemon..."
+    setStatusMessage("Launching daemon...", forRunningState: false)
     do {
       daemonLaunchTask = process
       try process.run()
@@ -374,7 +375,7 @@ final class DaemonController: ObservableObject {
     } catch {
       daemonLaunchTask = nil
       releaseDaemonLoggingHandle()
-      status = "Failed to start daemon: \(error.localizedDescription)"
+      setStatusMessage("Failed to start daemon: \(error.localizedDescription)", forRunningState: false)
     }
   }
 
@@ -412,13 +413,13 @@ final class DaemonController: ObservableObject {
 
   private func runDaemonWithoutSeize() {
     if daemonLaunchTask?.isRunning == true || hasRunningDaemonProcess() {
-      status = "Daemon already running."
+      setStatusMessage("Daemon already running.", forRunningState: true)
       refreshStatus()
       return
     }
 
     guard let executableURL = Bundle.main.executableURL else {
-      status = "Missing app executable."
+      setStatusMessage("Missing app executable.", forRunningState: false)
       return
     }
     let root = repoRoot()
@@ -439,7 +440,7 @@ final class DaemonController: ObservableObject {
           self?.daemonLaunchTask = nil
         }
         if task.terminationStatus != 0, self?.isStoppingDaemon == false {
-          self?.status = "Failed to start daemon in non-seized mode (exit \(task.terminationStatus))."
+          self?.setStatusMessage("Failed to start daemon in non-seized mode (exit \(task.terminationStatus)).", forRunningState: false)
         }
         self?.refreshStatus()
         self?.refreshLog()
@@ -450,7 +451,7 @@ final class DaemonController: ObservableObject {
       daemonLaunchTask = process
       try process.run()
       logApp("runDaemonWithoutSeize launched pid=\(process.processIdentifier)")
-      status = "Daemon started in non-seized mode."
+      setStatusMessage("Daemon started in non-seized mode.", forRunningState: true)
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
         self?.refreshStatus()
         self?.refreshLog()
@@ -458,7 +459,7 @@ final class DaemonController: ObservableObject {
     } catch {
       releaseDaemonLoggingHandle()
       logApp("runDaemonWithoutSeize failed error=\(error.localizedDescription)")
-      status = "Fallback start failed: \(error.localizedDescription)"
+      setStatusMessage("Fallback start failed: \(error.localizedDescription)", forRunningState: false)
     }
   }
 
@@ -471,8 +472,8 @@ final class DaemonController: ObservableObject {
       _ = kill(daemonPID, SIGTERM)
     }
     sendDaemonSignal(SIGTERM)
+    setStatusMessage("Stop signal sent.")
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-      self?.status = "Stop signal sent."
       self?.refreshStatus()
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
@@ -491,14 +492,20 @@ final class DaemonController: ObservableObject {
     if statusReader == nil || daemonPID <= 0 || kill(daemonPID, SIGUSR1) != 0 {
       sendDaemonSignal(SIGUSR1)
     }
-    status = "Reload signal sent."
+    setStatusMessage("Reload signal sent.")
   }
 
-  func refreshStatus() {
+  func setStatusMessage(_ message: String, forRunningState runningState: Bool? = nil) {
+    statusPresenter.setMessage(message, forRunningState: runningState)
+    publish(\.status, statusPresenter.status)
+  }
+
+  func refreshStatus(force: Bool = false) {
     startStatusSocket()
     let running = statusReader != nil
+    let updatedStatus = statusPresenter.refresh(isRunning: running, pid: daemonPID, force: force)
     publish(\.isRunning, running)
-    publish(\.status, running ? "Running (pid \(daemonPID))" : "Stopped")
+    publish(\.status, updatedStatus)
   }
 
   private func publish<Value: Equatable>(
@@ -696,15 +703,15 @@ final class DaemonController: ObservableObject {
 
   func clearLog() {
     guard let logURL = daemonLogURL() else {
-      status = "Failed to clear log: unable to resolve log path."
+      setStatusMessage("Failed to clear log: unable to resolve log path.")
       return
     }
     do {
       try Data().write(to: logURL, options: .atomic)
       logText = ""
-      status = "Log cleared."
+      setStatusMessage("Log cleared.")
     } catch {
-      status = "Failed to clear log: \(error.localizedDescription)"
+      setStatusMessage("Failed to clear log: \(error.localizedDescription)")
     }
   }
 
@@ -1006,7 +1013,7 @@ struct StatusView: View {
           controller.clearLog()
         }
         Button("Refresh Status") {
-          controller.refreshStatus()
+          controller.refreshStatus(force: true)
           controller.refreshLog()
         }
       }
@@ -1076,7 +1083,7 @@ struct StatusView: View {
           let pasteboard = NSPasteboard.general
           pasteboard.clearContents()
           pasteboard.setString(controller.logText, forType: .string)
-          controller.status = "Log copied to clipboard."
+          controller.setStatusMessage("Log copied to clipboard.")
         }
       }
       ScrollView {

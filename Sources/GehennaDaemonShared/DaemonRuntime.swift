@@ -401,6 +401,28 @@ final class StatusPublisher {
   }
 }
 
+public struct DaemonStatusPresenter: Equatable, Sendable {
+  public private(set) var status: String = "Idle"
+  public private(set) var isRunning: Bool = false
+  private var stickyForRunningState: Bool? = nil
+
+  public init() {}
+
+  public mutating func setMessage(_ message: String, forRunningState runningState: Bool? = nil) {
+    status = message
+    stickyForRunningState = runningState ?? isRunning
+  }
+
+  public mutating func refresh(isRunning running: Bool, pid: pid_t, force: Bool = false) -> String {
+    isRunning = running
+    if force || stickyForRunningState == nil || stickyForRunningState != running {
+      stickyForRunningState = nil
+      status = running ? "Running (pid \(pid))" : "Stopped"
+    }
+    return status
+  }
+}
+
 public enum DaemonProcessMatcher {
   public static let daemonModeFlag = "--gehenna-daemon-mode"
 
