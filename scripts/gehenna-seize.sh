@@ -33,10 +33,22 @@ find_build_daemon() {
   if [ ! -d "$BUILD_BASE" ]; then
     return 1
   fi
-  /usr/bin/find "$BUILD_BASE" -type f -name GehennaDaemon -perm -u+x 2>/dev/null \
-    | /usr/bin/grep -E '/(debug|release)/GehennaDaemon$' \
-    | /usr/bin/sort \
-    | /usr/bin/head -n 1
+  NEWEST=""
+  while IFS= read -r CANDIDATE; do
+    [ -n "$CANDIDATE" ] || continue
+    if [ -z "$NEWEST" ] || [ "$CANDIDATE" -nt "$NEWEST" ]; then
+      NEWEST="$CANDIDATE"
+    fi
+  done <<EOF
+$(/usr/bin/find "$BUILD_BASE" -type f -name GehennaDaemon -perm -u+x 2>/dev/null \
+  | /usr/bin/grep -E '/(debug|release)/GehennaDaemon$' \
+  | /usr/bin/sort -r || true)
+EOF
+  if [ -n "$NEWEST" ]; then
+    printf '%s\n' "$NEWEST"
+    return 0
+  fi
+  return 1
 }
 
 resolve_daemon_bin() {
