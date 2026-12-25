@@ -95,16 +95,7 @@ public enum TartarusProLightingProtocol {
     color: TartarusProLightingColor,
     ledId: UInt8 = sideStripeLed
   ) -> [UInt8] {
-    // Extended matrix static effect payload.
-    var args = [UInt8](repeating: 0, count: 9)
-    args[0] = varStore
-    args[1] = ledId
-    args[2] = 0x01 // static effect
-    args[5] = 0x01 // required by static effect on this device
-    args[6] = color.r
-    args[7] = color.g
-    args[8] = color.b
-    return makeReport(commandId: 0x02, dataSize: 0x09, arguments: args)
+    effectReport(ledId: ledId, id: 0x01, colors: [color])
   }
 
   public static func matrixEffectReport(
