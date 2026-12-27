@@ -89,6 +89,19 @@ public enum HIDKeyMap {
     keyCodeToUsage[keyCode]
   }
 
+  public static func bindingName(_ usage: Int, modifiers: [HIDModifier]) -> String {
+    guard let code = UInt8(exactly: usage) else { return "Unknown key" }
+    let key: String
+    switch code {
+    case 0x4F: key = "→"
+    case 0x50: key = "←"
+    case 0x51: key = "↓"
+    case 0x52: key = "↑"
+    default: key = keyName(forUsage: code)
+    }
+    return (modifiers.map { $0.displayName } + [key]).joined(separator: " + ")
+  }
+
   public static func keyName(forUsage usage: UInt8) -> String {
     switch usage {
     case 0x00: return "None"
@@ -206,4 +219,13 @@ public enum HIDKeyMap {
     }
     return map
   }()
+}
+
+extension HIDModifier {
+  public var displayName: String {
+    rawValue.replacingOccurrences(of: "GUI", with: "⌘")
+      .replacingOccurrences(of: "Alt", with: "⌥")
+      .replacingOccurrences(of: "Shift", with: "⇧")
+      .replacingOccurrences(of: "Ctrl", with: "⌃")
+  }
 }

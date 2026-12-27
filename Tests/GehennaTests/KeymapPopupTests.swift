@@ -3,6 +3,11 @@ import GehennaCore
 import XCTest
 
 final class KeymapPopupTests: XCTestCase {
+  func testKeyLabels() {
+    XCTAssertEqual(HIDKeyMap.bindingName(4, modifiers: []), "A")
+    XCTAssertEqual(HIDKeyMap.bindingName(44, modifiers: [.rightShift, .leftAlt]), "R-⇧ + L-⌥ + Space")
+  }
+
   func testPopupFallsBackToLayer1LikeDaemon() {
     let macroId = UUID()
     let macro = Macro(id: macroId, name: "Quick Save", steps: [])
@@ -23,7 +28,7 @@ final class KeymapPopupTests: XCTestCase {
 
     XCTAssertEqual(
       keymapPopupActionDescription(profile: profile, layer: 2, inputId: "dpad.up_left", macrosLookup: [macroId: macro]),
-      "L-GUI+4"
+      "L-⌘ + A"
     )
     XCTAssertEqual(
       keymapPopupActionDescription(profile: profile, layer: 3, inputId: "k01", macrosLookup: [macroId: macro]),

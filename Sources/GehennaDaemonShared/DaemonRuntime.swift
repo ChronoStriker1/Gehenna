@@ -982,11 +982,7 @@ public func keymapPopupActionDescription(
     guard let keyCode = action.keyCode else {
       return "Unassigned"
     }
-    let mods = (action.modifiers ?? []).map(\.rawValue).joined(separator: "+")
-    if mods.isEmpty {
-      return "Key \(keyCode)"
-    }
-    return "\(mods)+\(keyCode)"
+    return HIDKeyMap.bindingName(keyCode, modifiers: action.modifiers ?? [])
   case .macro:
     guard let id = action.macroId, let macro = macrosLookup[id] else {
       return "Unassigned"

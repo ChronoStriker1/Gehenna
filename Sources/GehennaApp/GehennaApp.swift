@@ -97,7 +97,7 @@ final class DaemonController: ObservableObject {
   @Published var startupLightingEffectSpeed: Int {
     didSet { UserDefaults.standard.set(startupLightingEffectSpeed, forKey: AppSettingKey.startupLightingEffectSpeed) }
   }
-  @Published var lightingDiagnostics = "No lighting command sent yet."
+  @Published var lightingDiagnostics = ""
   @Published var lightingReadbackHex: String? = nil
 
   private var timer: Timer?
@@ -888,7 +888,7 @@ struct ContentView: View {
       StatusView()
         .tabItem { Label("Status", systemImage: "waveform.path") }
     }
-    .frame(minWidth: 980, minHeight: 680)
+    .frame(minWidth: 680, idealWidth: 980, minHeight: 480, idealHeight: 680)
     .onAppear {
       controller.startAutoRefresh()
     }
@@ -967,59 +967,53 @@ final class KeymapPopupWindowController {
 
 struct StatusView: View {
   @ObservedObject private var controller = DaemonController.shared
+  @State private var confirmClear = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      header
-      Divider()
-      controls
-      statusRow
-      deviceRow
-      preferences
-      logViewer
-      Spacer()
+    Form {
+      Section("Razer Tartarus Pro") {
+        statusRow
+        deviceRow
+        controls
+      }
+      Section("Preferences") {
+        preferences
+      }
+      DisclosureGroup("Daemon Log") {
+        logViewer
+      }
+      Text("Gehenna \(AppInfo.version)").foregroundStyle(.secondary)
     }
-    .padding(24)
-  }
-
-  private var header: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text("Gehenna")
-        .font(.largeTitle)
-        .bold()
-      Text("Razer Tartarus Pro controller for macOS.")
-        .foregroundStyle(.secondary)
-      Text("Version \(AppInfo.version)")
-        .font(.footnote)
-        .foregroundStyle(.secondary)
+    .formStyle(.grouped)
+    .alert("Clear the daemon log?", isPresented: $confirmClear) {
+      Button("Cancel", role: .cancel) {}
+      Button("Clear Log", role: .destructive) { controller.clearLog() }
+    } message: {
+      Text("This permanently deletes all recorded log entries.")
     }
   }
 
   private var controls: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text("Daemon Control")
-        .font(.title2)
-        .bold()
-      HStack(spacing: 12) {
-        Button("Start Daemon") {
-          controller.runSeizedDaemon()
-        }
-        Button("Restart Daemon") {
-          controller.restartDaemon()
-        }
-        Button("Stop Daemon") {
-          controller.stopDaemon()
-        }
-        Button("Reload Configs") {
-          controller.reloadConfigs()
-        }
-        Button("Clear Log") {
-          controller.clearLog()
-        }
-        Button("Refresh Status") {
-          controller.refreshStatus(force: true)
-          controller.refreshLog()
-        }
+    HStack(spacing: 12) {
+      Button("Start Daemon") {
+        controller.runSeizedDaemon()
+      }
+      .disabled(controller.isRunning)
+      Button("Restart Daemon") {
+        controller.restartDaemon()
+      }
+      .disabled(!controller.isRunning)
+      Button("Stop Daemon") {
+        controller.stopDaemon()
+      }
+      .disabled(!controller.isRunning)
+      Button("Reload Configs") {
+        controller.reloadConfigs()
+      }
+      .disabled(!controller.isRunning)
+      Button("Refresh Status") {
+        controller.refreshStatus(force: true)
+        controller.refreshLog()
       }
     }
   }
@@ -1066,8 +1060,7 @@ struct StatusView: View {
 
   private var preferences: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text("Preferences")
-        .font(.headline)
+
       Toggle("Start in system tray", isOn: $controller.startMinimized)
       Toggle("Auto-start daemon on launch", isOn: $controller.autoStartDaemon)
       Toggle("Close button sends to tray", isOn: $controller.closeToTray)
@@ -1080,8 +1073,8 @@ struct StatusView: View {
   private var logViewer: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
-        Text("Daemon Log")
-          .font(.headline)
+        Button("Clear Log…", role: .destructive) { confirmClear = true }
+          .disabled(controller.logText.isEmpty)
         Spacer()
         Button("Copy") {
           let pasteboard = NSPasteboard.general
@@ -1091,13 +1084,15 @@ struct StatusView: View {
         }
       }
       ScrollView {
-      Text(controller.logText)
+        Text(controller.logText)
+          .textSelection(.enabled)
           .font(.system(.footnote, design: .monospaced))
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding(12)
           .background(Color(.textBackgroundColor))
           .cornerRadius(8)
       }
+      .frame(height: 200)
     }
   }
 }
@@ -1113,114 +1108,88 @@ struct LightingView: View {
   @State private var liveEffectSpeed = 2
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text("Lighting")
-        .font(.largeTitle)
-        .bold()
-      Text("Control key and wheel lighting style and brightness.")
-        .foregroundStyle(.secondary)
+    Form {
+      Section("Effect") {
+        HStack(spacing: 12) {
+          Picker("Style", selection: $selectedEffectRaw) {
+            ForEach(TartarusProLightingEffect.allCases, id: \.rawValue) { effect in
+              Text(effectLabel(effect)).tag(effect.rawValue)
+            }
+          }
+          .pickerStyle(.menu)
+          Button("Apply Style") {
+            guard let effect = TartarusProLightingEffect.fromString(selectedEffectRaw) else {
+              return
+            }
+            controller.applyLightingEffect(
+              effect,
+              color1Hex: liveEffectColor1,
+              color2Hex: liveEffectColor2,
+              speed: liveEffectSpeed
+            )
+          }
+          .disabled((effectUsesPrimaryColor && TartarusProLightingColor.fromHexString(liveEffectColor1) == nil)
+            || (effectUsesSecondaryColor && TartarusProLightingColor.fromHexString(liveEffectColor2) == nil))
+        }
 
-      HStack(spacing: 12) {
-        Picker("Style", selection: $selectedEffectRaw) {
-          ForEach(TartarusProLightingEffect.allCases, id: \.rawValue) { effect in
-            Text(effectLabel(effect)).tag(effect.rawValue)
+        if effectUsesPrimaryColor {
+          colorRow("Primary", hex: $liveEffectColor1)
+        }
+        if effectUsesSecondaryColor {
+          colorRow("Secondary", hex: $liveEffectColor2)
+        }
+
+        if effectUsesSpeed {
+          HStack(spacing: 12) {
+            Text("Speed")
+            Slider(
+              value: Binding(
+                get: { Double(liveEffectSpeed) },
+                set: { liveEffectSpeed = Int($0.rounded()) }
+              ),
+              in: speedRange,
+              step: 1
+            )
+            .frame(width: 220)
+            Text("\(liveEffectSpeed)")
+              .font(.system(.footnote, design: .monospaced))
+              .frame(width: 40, alignment: .trailing)
           }
         }
-        .pickerStyle(.menu)
-        Button("Apply Style") {
-          guard let effect = TartarusProLightingEffect.fromString(selectedEffectRaw) else {
-            return
-          }
-          controller.applyLightingEffect(
-            effect,
-            color1Hex: liveEffectColor1,
-            color2Hex: liveEffectColor2,
-            speed: liveEffectSpeed
-          )
-        }
       }
-
-      if effectUsesPrimaryColor {
+      Section {
         HStack(spacing: 12) {
-          Text("Color 1 (RRGGBB)")
-          TextField("00FF00", text: $liveEffectColor1)
-            .textFieldStyle(.roundedBorder)
-            .frame(width: 120)
-        }
-      }
-
-      if effectUsesSecondaryColor {
-        HStack(spacing: 12) {
-          Text("Color 2 (RRGGBB)")
-          TextField("0000FF", text: $liveEffectColor2)
-            .textFieldStyle(.roundedBorder)
-            .frame(width: 120)
-        }
-      }
-
-      if effectUsesSpeed {
-        HStack(spacing: 12) {
-          Text("Speed")
-          Slider(
-            value: Binding(
-              get: { Double(liveEffectSpeed) },
-              set: { liveEffectSpeed = Int($0.rounded()) }
-            ),
-            in: speedRange,
-            step: 1
-          )
-          .frame(width: 220)
-          Text("\(liveEffectSpeed)")
+          Text("Brightness")
+          Slider(value: $liveBrightness, in: 0...255, step: 1)
+            .frame(width: 220)
+          Text("\(Int(liveBrightness))")
             .font(.system(.footnote, design: .monospaced))
             .frame(width: 40, alignment: .trailing)
-        }
-        Text("Used by the current style.")
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-      }
-
-      HStack(spacing: 12) {
-        Text("Brightness")
-        Slider(value: $liveBrightness, in: 0...255, step: 1)
-          .frame(width: 220)
-        Text("\(Int(liveBrightness))")
-          .font(.system(.footnote, design: .monospaced))
-          .frame(width: 40, alignment: .trailing)
-        Button("Apply") {
-          controller.applyLightingBrightness(Int(liveBrightness))
+          Button("Apply") {
+            controller.applyLightingBrightness(Int(liveBrightness))
+          }
         }
       }
-
-      Text("Layer LEDs follow the active Tartarus layer automatically.")
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-      Text("Manual layer/static LED override is disabled.")
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-
-      Divider()
-      Text("Last applied settings are remembered and used when starting the daemon.")
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-
-      HStack {
-        Button("Diagnostics") {
-          controller.lightingDiagnosticsReadback()
+      Section {
+        HStack {
+          Button("Diagnostics") {
+            controller.lightingDiagnosticsReadback()
+          }
+          if let readback = readbackHex {
+            Text("Readback: \(readback)")
+              .font(.system(.footnote, design: .monospaced))
+              .foregroundStyle(.secondary)
+          }
         }
-        if let readback = readbackHex {
-          Text("Readback: \(readback)")
-            .font(.system(.footnote, design: .monospaced))
+
+        if !diagnostics.isEmpty {
+          Text(diagnostics)
+            .font(.footnote)
             .foregroundStyle(.secondary)
         }
       }
-
-      Text(diagnostics)
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-
-      Spacer()
     }
-    .padding(24)
+    .formStyle(.grouped)
     .onAppear {
       liveBrightness = Double(controller.startupLightingBrightness)
       selectedEffectRaw = controller.startupLightingEffect
@@ -1234,6 +1203,29 @@ struct LightingView: View {
     }
     .onReceive(controller.$lightingDiagnostics) { diagnostics = $0 }
     .onReceive(controller.$lightingReadbackHex) { readbackHex = $0 }
+  }
+
+  private func colorRow(_ title: String, hex: Binding<String>) -> some View {
+    let rgb = TartarusProLightingColor.fromHexString(hex.wrappedValue)
+    return HStack {
+      ColorPicker(title, selection: Binding(
+        get: {
+          guard let rgb else { return .clear }
+          return Color(.sRGB, red: Double(rgb.r) / 255, green: Double(rgb.g) / 255, blue: Double(rgb.b) / 255)
+        },
+        set: { color in
+          guard let c = NSColor(color).usingColorSpace(.sRGB) else { return }
+          hex.wrappedValue = [c.redComponent, c.greenComponent, c.blueComponent]
+            .map { String(format: "%02X", Int(($0 * 255).rounded())) }.joined()
+        }
+      ), supportsOpacity: false)
+      TextField("RRGGBB", text: hex)
+        .labelsHidden()
+        .textFieldStyle(.roundedBorder)
+        .accessibilityLabel("\(title) hex color")
+        .frame(width: 96)
+      if rgb == nil { Text("Enter six hex digits").foregroundStyle(.red) }
+    }
   }
 
   private func effectLabel(_ effect: TartarusProLightingEffect) -> String {
@@ -1319,8 +1311,8 @@ struct KeymapView: View {
   private let controller = DaemonController.shared
   @State private var layoutRows: [[String]] = []
   @State private var labels: [String: String] = [:]
-  @State private var mappingStatus = "Not loaded"
-  @State private var profilesStatus = "Not loaded"
+  @State private var mappingStatus = ""
+  @State private var profilesStatus = ""
   @State private var profilesConfig: ProfilesConfig?
   @State private var macrosLookup: [UUID: Macro] = [:]
   @State private var selectedProfileId: UUID?
@@ -1336,44 +1328,45 @@ struct KeymapView: View {
   @State private var newProfileCloneSelected = true
   @State private var selectedDpadMode: DPadMode = .fourWay
 
+  @State private var editingProfile = false
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text("Keymap")
-        .font(.largeTitle)
-        .bold()
-      Text("Windows-style layout for the Tartarus Pro.")
-        .foregroundStyle(.secondary)
-      controls
-      if layoutRows.isEmpty {
-        Text("No layout loaded yet.")
-          .foregroundStyle(.secondary)
-      } else {
-        HStack(alignment: .top, spacing: 16) {
-          VStack(alignment: .leading, spacing: 8) {
-            ForEach(layoutRows.indices, id: \.self) { rowIndex in
-              HStack(spacing: 8) {
-                ForEach(layoutRows[rowIndex], id: \.self) { key in
-                  keyButton(keyId: key, width: 110, height: 54)
+    ScrollView {
+      VStack(alignment: .leading, spacing: 16) {
+        controls
+        if layoutRows.isEmpty {
+          Text("Layout unavailable.")
+            .foregroundStyle(.secondary)
+        } else {
+          HStack(alignment: .top, spacing: 20) {
+            VStack(alignment: .leading, spacing: 8) {
+              ForEach(layoutRows.indices, id: \.self) { rowIndex in
+                HStack(spacing: 8) {
+                  ForEach(layoutRows[rowIndex], id: \.self) { key in
+                    keyButton(keyId: key, height: 68)
+                  }
                 }
               }
             }
-          }
-          VStack(alignment: .leading, spacing: 12) {
-            Text("D-Pad")
-              .font(.headline)
-            dpadGrid()
-            Text("Wheel")
-              .font(.headline)
-            extraInputButton(keyId: "wheel.scroll")
-            extraInputButton(keyId: "wheel.up")
-            extraInputButton(keyId: "wheel.down")
-            extraInputButton(keyId: "wheel.click")
+            VStack(alignment: .leading, spacing: 12) {
+              Text("D-Pad")
+                .font(.headline)
+              dpadGrid()
+              Text("Wheel")
+                .font(.headline)
+              extraInputButton(keyId: "wheel.scroll")
+              extraInputButton(keyId: "wheel.up")
+              extraInputButton(keyId: "wheel.down")
+              extraInputButton(keyId: "wheel.click")
+            }
+            .frame(minWidth: 222, idealWidth: 260, maxWidth: 294)
+            .layoutPriority(-1)
           }
         }
+        Spacer()
       }
-      Spacer()
+      .padding(20)
     }
-    .padding(24)
     .onAppear {
       loadMapping()
       loadProfiles()
@@ -1388,7 +1381,7 @@ struct KeymapView: View {
     .sheet(isPresented: $showEditor) {
       if let keyId = editingKeyId {
         KeyActionEditor(
-          keyId: keyId,
+          keyId: labels[keyId] ?? extraInputLabel(keyId),
           action: editingAction,
           macros: Array(macrosLookup.values).sorted { $0.name < $1.name },
           onSave: { newAction in
@@ -1421,10 +1414,12 @@ struct KeymapView: View {
           Button("Cancel") {
             showCreateProfile = false
           }
+          .keyboardShortcut(.cancelAction)
           Button("Create") {
             createProfile()
             showCreateProfile = false
           }
+          .keyboardShortcut(.defaultAction)
           .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
       }
@@ -1433,23 +1428,29 @@ struct KeymapView: View {
     }
   }
 
-  private func keyButton(keyId: String, width: CGFloat, height: CGFloat) -> some View {
+  private func keyButton(keyId: String, height: CGFloat) -> some View {
     let actionLabel = actionDescription(for: keyId)
+    let title = labels[keyId] ?? extraInputLabel(keyId)
     return Button {
       beginEdit(keyId: keyId)
     } label: {
       VStack(spacing: 4) {
-        Text(labels[keyId] ?? keyId)
+        Text(title.replacingOccurrences(of: "D-Pad ", with: ""))
           .font(.caption)
           .foregroundStyle(.secondary)
         Text(actionLabel)
           .font(.callout)
-          .lineLimit(1)
+          .lineLimit(2)
+          .minimumScaleFactor(0.85)
       }
-      .frame(width: width, height: height)
+      .frame(maxWidth: .infinity, minHeight: height)
       .background(Color(.controlBackgroundColor))
       .cornerRadius(8)
     }
+    .buttonStyle(.plain)
+    .help("\(title): \(actionLabel)")
+    .accessibilityLabel(title)
+    .accessibilityValue(actionLabel)
   }
 
   private func extraInputButton(keyId: String) -> some View {
@@ -1465,11 +1466,15 @@ struct KeymapView: View {
           .font(.callout)
           .lineLimit(1)
       }
-      .frame(minWidth: 200, minHeight: 40, alignment: .leading)
+      .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
       .padding(.horizontal, 10)
       .background(Color(.controlBackgroundColor))
       .cornerRadius(8)
     }
+    .buttonStyle(.plain)
+    .help("\(extraInputLabel(keyId)): \(actionLabel)")
+    .accessibilityLabel(extraInputLabel(keyId))
+    .accessibilityValue(actionLabel)
   }
 
   private func dpadGrid() -> some View {
@@ -1484,9 +1489,9 @@ struct KeymapView: View {
         HStack(spacing: 8) {
           ForEach(0..<rows[row].count, id: \.self) { col in
             if let keyId = rows[row][col] {
-              keyButton(keyId: keyId, width: 86, height: 50)
+              keyButton(keyId: keyId, height: 50)
             } else {
-              Color.clear.frame(width: 86, height: 50)
+              Color.clear.frame(maxWidth: .infinity, minHeight: 50)
             }
           }
         }
@@ -1497,45 +1502,31 @@ struct KeymapView: View {
   private var controls: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 12) {
-        Button("Load Default Layout") {
-          loadMapping()
-        }
-        Button("Reload Profiles") {
-          loadProfiles()
-        }
-        Button("Reload Macros") {
-          loadMacros()
-        }
-        Button("New Profile") {
-          newProfileName = ""
-          newProfileBundleId = ""
-          newProfileCloneSelected = true
-          showCreateProfile = true
-        }
-        Text(mappingStatus)
-          .foregroundStyle(.secondary)
-        Text(profilesStatus)
-          .foregroundStyle(.secondary)
-      }
-      HStack(spacing: 12) {
         Picker("Profile", selection: $selectedProfileId) {
           ForEach(profilesConfig?.profiles ?? [], id: \.id) { profile in
             Text(profile.name).tag(Optional(profile.id))
           }
         }
-        .frame(width: 220)
+        .help(currentProfile()?.name ?? "Select profile")
         Picker("Layer", selection: $selectedLayer) {
           Text("1").tag("1")
           Text("2").tag("2")
           Text("3").tag("3")
         }
-        .frame(width: 120)
+        .pickerStyle(.segmented)
+        .frame(width: 170)
         Button("Set Active") {
           setActiveProfile()
         }
+        .disabled(selectedProfileId == nil || selectedProfileId == profilesConfig?.activeProfileId)
+        Button("Edit Profile…") {
+          syncPerAppBundleId()
+          perAppStatus = nil
+          editingProfile = true
+        }
+        .disabled(currentProfile() == nil)
       }
       HStack(spacing: 12) {
-        Text("D-Pad")
         Picker("D-Pad", selection: $selectedDpadMode) {
           Text("4-way").tag(DPadMode.fourWay)
           Text("8-way").tag(DPadMode.eightWay)
@@ -1544,37 +1535,62 @@ struct KeymapView: View {
         Button("Save D-Pad") {
           updateDpadMode()
         }
+        Spacer()
+        Button("New Profile…") {
+          newProfileName = ""
+          newProfileBundleId = ""
+          newProfileCloneSelected = true
+          showCreateProfile = true
+        }
+        Menu("Reload") {
+          Button("Load Default Layout") {
+            loadMapping()
+          }
+          Button("Reload Profiles") {
+            loadProfiles()
+          }
+          Button("Reload Macros") {
+            loadMacros()
+          }
+        }
+        .fixedSize()
       }
-      HStack(spacing: 12) {
+      if !mappingStatus.isEmpty { Text(mappingStatus).foregroundStyle(.red) }
+      if !profilesStatus.isEmpty { Text(profilesStatus).foregroundStyle(.secondary) }
+    }
+    .sheet(isPresented: $editingProfile) {
+      VStack(alignment: .leading, spacing: 12) {
+        Text(currentProfile()?.name ?? "Edit Profile").font(.headline)
         Text("Per-App Bundle ID")
         TextField("com.adobe.Photoshop", text: $perAppBundleId)
           .textFieldStyle(.roundedBorder)
-          .frame(width: 260)
-        Button("Use Active App") {
-          if let bundleId = controller.activeBundleId {
-            perAppBundleId = bundleId
-            perAppStatus = "Using active app."
-          } else {
-            perAppStatus = "No active app detected."
+        HStack {
+          Button("Use Active App") {
+            if let bundleId = controller.activeBundleId {
+              perAppBundleId = bundleId
+              perAppStatus = "Using active app."
+            } else {
+              perAppStatus = "No active app detected."
+            }
           }
+          Button("Clear") {
+            perAppBundleId = ""
+            perAppStatus = "Cleared."
+          }
+          Spacer()
+          Button("Cancel") { editingProfile = false }
+            .keyboardShortcut(.cancelAction)
+          Button("Save") { updatePerAppBundleId() }
+            .keyboardShortcut(.defaultAction)
         }
-        Button("Clear") {
-          perAppBundleId = ""
-          perAppStatus = "Cleared."
-        }
-        Button("Save App Link") {
-          updatePerAppBundleId()
+        if let status = perAppStatus {
+          Text(status)
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
       }
-      if let status = perAppStatus {
-        Text(status)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-      let count = profilesConfig?.profiles.count ?? 0
-      Text("Profiles: \(count)")
-        .font(.caption)
-        .foregroundStyle(.secondary)
+      .padding(20)
+      .frame(width: 480)
     }
   }
 
@@ -1585,7 +1601,7 @@ struct KeymapView: View {
       let mapping = try loader.load(from: url)
       layoutRows = mapping.layout.rows
       labels = mapping.layout.labels
-      mappingStatus = "Mapping: \(mapping.layout.name)"
+      mappingStatus = ""
     } catch {
       mappingStatus = "Mapping error: \(error.localizedDescription)"
     }
@@ -1602,7 +1618,7 @@ struct KeymapView: View {
         selectedProfileId = config.activeProfileId ?? config.profiles.first?.id
       }
       syncPerAppBundleId()
-      profilesStatus = "Profiles: loaded"
+      profilesStatus = ""
     } catch {
       profilesStatus = "Profiles error: \(error.localizedDescription)"
     }
@@ -1697,10 +1713,13 @@ struct KeymapView: View {
       activeProfileId: config.activeProfileId,
       profiles: updated
     )
-    guard writeProfiles(config) else { return }
+    guard writeProfiles(config) else {
+      perAppStatus = profilesStatus
+      return
+    }
     profilesConfig = config
     profilesStatus = "Profiles: app link saved"
-    perAppStatus = "Saved per-app bundle id."
+    editingProfile = false
     controller.reloadConfigs()
   }
 
@@ -1797,12 +1816,8 @@ struct KeymapView: View {
     case .disabled:
       return "Disabled"
     case .key:
-      let mods = action.modifiers?.map { $0.rawValue }.joined(separator: "+") ?? ""
-      let code = action.keyCode ?? 0
-      if mods.isEmpty {
-        return "Key \(code)"
-      }
-      return "\(mods)+\(code)"
+      guard let code = action.keyCode else { return "Unassigned" }
+      return HIDKeyMap.bindingName(code, modifiers: action.modifiers ?? [])
     case .macro:
       if let macroId = action.macroId, let macro = macrosLookup[macroId] {
         return "Macro: \(macro.name)"
@@ -2154,6 +2169,42 @@ struct KeyActionEditor: View {
   let macros: [Macro]
   let onSave: (Action) -> Void
   let onCancel: () -> Void
+  @State private var captureMonitor: Any?
+  @State private var unsupportedKey = false
+
+  private func stopCapture() {
+    if let captureMonitor { NSEvent.removeMonitor(captureMonitor) }
+    captureMonitor = nil
+  }
+
+  private func startCapture() {
+    unsupportedKey = false
+    captureMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+      guard event.window?.isKeyWindow == true else { return event }
+      defer { stopCapture() }
+      guard event.keyCode != 53 else { return nil }
+      guard let usage = HIDKeyMap.usage(forKeyCode: Int(event.keyCode)) else {
+        unsupportedKey = true
+        return nil
+      }
+      keyCodeText = String(usage)
+      modifiers = []
+      let flags = event.modifierFlags
+      if flags.contains(.command) {
+        modifiers.insert(flags.rawValue & UInt(NX_DEVICERCMDKEYMASK) == 0 ? .leftGUI : .rightGUI)
+      }
+      if flags.contains(.option) {
+        modifiers.insert(flags.rawValue & UInt(NX_DEVICERALTKEYMASK) == 0 ? .leftAlt : .rightAlt)
+      }
+      if flags.contains(.shift) {
+        modifiers.insert(flags.rawValue & UInt(NX_DEVICERSHIFTKEYMASK) == 0 ? .leftShift : .rightShift)
+      }
+      if flags.contains(.control) {
+        modifiers.insert(flags.rawValue & UInt(NX_DEVICERCTLKEYMASK) == 0 ? .leftControl : .rightControl)
+      }
+      return nil
+    }
+  }
 
   init(
     keyId: String,
@@ -2183,8 +2234,10 @@ struct KeyActionEditor: View {
 
   private var canSave: Bool {
     switch actionType {
-    case .disabled, .macro:
+    case .disabled:
       return true
+    case .macro:
+      return macros.contains { $0.id == selectedMacroId }
     case .key:
       return parsedKeyCode != nil
     case .scroll:
@@ -2206,8 +2259,21 @@ struct KeyActionEditor: View {
       .pickerStyle(.segmented)
 
       if actionType == .key {
-        TextField("Key code (HID usage)", text: $keyCodeText)
-          .textFieldStyle(.roundedBorder)
+        HStack {
+          Button(captureMonitor == nil ? "Record Shortcut" : "Press a key… Esc to cancel") {
+            if captureMonitor == nil { startCapture() } else { stopCapture() }
+          }
+          if let code = parsedKeyCode {
+            Text(HIDKeyMap.bindingName(code, modifiers: HIDModifier.allCases.filter(modifiers.contains)))
+          }
+        }
+        .onDisappear { stopCapture() }
+        if unsupportedKey { Text("Unsupported key. Enter its HID usage below.").foregroundStyle(.red) }
+        LabeledContent("HID usage") {
+          TextField("0–255", text: $keyCodeText)
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 96)
+        }
         if parsedKeyCode == nil {
           Text("Enter a HID usage (0-255 or 0x00-0xFF).")
             .font(.caption)
@@ -2217,7 +2283,7 @@ struct KeyActionEditor: View {
           .font(.headline)
         VStack(alignment: .leading, spacing: 6) {
           ForEach(HIDModifier.allCases, id: \.self) { modifier in
-            Toggle(modifier.rawValue, isOn: Binding(
+            Toggle(modifier.displayName, isOn: Binding(
               get: { modifiers.contains(modifier) },
               set: { isOn in
                 if isOn {
@@ -2245,6 +2311,9 @@ struct KeyActionEditor: View {
       }
 
       HStack(spacing: 12) {
+        Spacer()
+        Button("Cancel") { onCancel() }
+          .keyboardShortcut(.cancelAction)
         Button("Save") {
           let action: Action
           switch actionType {
@@ -2254,7 +2323,7 @@ struct KeyActionEditor: View {
             guard let code = parsedKeyCode else {
               return
             }
-            action = Action(type: .key, keyCode: code, modifiers: Array(modifiers))
+            action = Action(type: .key, keyCode: code, modifiers: HIDModifier.allCases.filter(modifiers.contains))
           case .macro:
             action = Action(type: .macro, macroId: selectedMacroId)
           case .scroll:
@@ -2265,15 +2334,15 @@ struct KeyActionEditor: View {
           }
           onSave(action)
         }
+        .keyboardShortcut(.defaultAction)
         .disabled(!canSave)
-        Button("Cancel") {
-          onCancel()
-        }
       }
-      Spacer()
     }
     .padding(24)
     .frame(minWidth: 420, minHeight: 360)
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+      stopCapture()
+    }
   }
 }
 
@@ -2413,16 +2482,6 @@ final class MacroRecorder: ObservableObject {
   }
 }
 
-private struct MacroEditSession: Identifiable {
-  let id: UUID
-  let macro: Macro
-
-  init(macro: Macro) {
-    id = macro.id
-    self.macro = macro
-  }
-}
-
 private struct MacroDeletePrompt: Identifiable {
   let id: UUID
   let name: String
@@ -2513,7 +2572,7 @@ private struct EditableMacroStep: Identifiable {
   }
 }
 
-struct MacroEditorSheet: View {
+struct MacroEditor: View {
   let macro: Macro
   let availableGroups: [String]
   let onSave: (Macro) -> Void
@@ -2540,18 +2599,13 @@ struct MacroEditorSheet: View {
     _steps = State(
       initialValue: macro.splitKeyEvents
         ? macro.steps.map { EditableMacroStep(step: $0) }
-        : MacroEditorSheet.compressEditableSteps(macro.steps.map { EditableMacroStep(step: $0) })
+        : MacroEditor.compressEditableSteps(macro.steps.map { EditableMacroStep(step: $0) })
     )
   }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text("Edit Macro")
-        .font(.title2)
-        .bold()
-      Text("Macro Name")
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
+      Text("Macro Name").font(.headline)
       TextField("Macro name", text: $name)
         .textFieldStyle(.roundedBorder)
       Picker("Group", selection: $selectedGroup) {
@@ -2571,14 +2625,14 @@ struct MacroEditorSheet: View {
         Text("No steps in this macro.")
           .foregroundStyle(.secondary)
       } else {
-        ScrollView {
+        ScrollView() {
           LazyVStack(alignment: .leading, spacing: 8) {
             ForEach(Array(steps.indices), id: \.self) { index in
               macroStepRow(index: index)
             }
           }
         }
-        .frame(minHeight: 220, maxHeight: 320)
+        .frame(minHeight: 90, maxHeight: .infinity)
       }
 
       HStack(spacing: 12) {
@@ -2614,10 +2668,13 @@ struct MacroEditorSheet: View {
             )
           )
         }
+      }
+      HStack {
         Spacer()
         Button("Cancel") {
           onCancel()
         }
+        .keyboardShortcut(.cancelAction)
         Button("Save") {
           let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
           guard !trimmedName.isEmpty, let rebuiltSteps = rebuiltMacroSteps() else {
@@ -2633,31 +2690,33 @@ struct MacroEditorSheet: View {
             )
           )
         }
+        .keyboardShortcut(.defaultAction)
         .disabled(!canSave)
       }
     }
-    .padding(20)
-    .frame(minWidth: 760, minHeight: 460)
+    .padding(12)
+    .frame(minWidth: 400)
   }
 
   private func macroStepRow(index: Int) -> some View {
-    HStack(spacing: 10) {
+    HStack(spacing: 6) {
       Text("\(index + 1).")
         .font(.system(.footnote, design: .monospaced))
         .frame(width: 28, alignment: .trailing)
       stepDetails(index: index)
       Spacer()
-      Button("Up") {
-        moveStep(from: index, to: index - 1)
+      Menu {
+        Button("Move Up") { moveStep(from: index, to: index - 1) }
+          .disabled(index == 0)
+        Button("Move Down") { moveStep(from: index, to: index + 1) }
+          .disabled(index >= steps.count - 1)
+        Button("Delete", role: .destructive) { steps.remove(at: index) }
+      } label: {
+        Label("Step actions", systemImage: "ellipsis.circle")
       }
-      .disabled(index == 0)
-      Button("Down") {
-        moveStep(from: index, to: index + 1)
-      }
-      .disabled(index >= steps.count - 1)
-      Button("Delete", role: .destructive) {
-        steps.remove(at: index)
-      }
+      .labelStyle(.iconOnly)
+      .fixedSize()
+      .help("Move or delete step")
     }
     .padding(.vertical, 4)
   }
@@ -2677,7 +2736,7 @@ struct MacroEditorSheet: View {
         )
       )
       .textFieldStyle(.roundedBorder)
-      .frame(width: 120)
+      .frame(width: 72)
       Text("ms")
         .foregroundStyle(.secondary)
       if steps[index].parsedDelayMs == nil {
@@ -2689,7 +2748,7 @@ struct MacroEditorSheet: View {
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 8) {
           Text(keyStepLabel(step))
-            .frame(width: 90, alignment: .leading)
+            .frame(width: 70, alignment: .leading)
           Text("Usage")
             .foregroundStyle(.secondary)
           TextField(
@@ -2700,9 +2759,9 @@ struct MacroEditorSheet: View {
             )
           )
           .textFieldStyle(.roundedBorder)
-          .frame(width: 80)
+          .frame(width: 56)
           if let usage = steps[index].parsedUsage {
-            Text(readableKeyLabel(forUsage: usage))
+            Text(HIDKeyMap.bindingName(usage, modifiers: []))
               .foregroundStyle(.secondary)
               .font(.system(.footnote, design: .monospaced))
           } else {
@@ -2711,11 +2770,9 @@ struct MacroEditorSheet: View {
               .font(.system(.footnote, design: .monospaced))
           }
         }
-        HStack(spacing: 6) {
-          Text("Modifiers")
-            .foregroundStyle(.secondary)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 52))], alignment: .leading) {
           ForEach(HIDModifier.allCases, id: \.self) { modifier in
-            Toggle(shortModifierName(modifier), isOn: Binding(
+            Toggle(modifier.displayName, isOn: Binding(
               get: { steps[index].modifiersSelection.contains(modifier) },
               set: { isOn in
                 if isOn {
@@ -2725,6 +2782,7 @@ struct MacroEditorSheet: View {
                 }
               }
             ))
+            .help(shortModifierName(modifier))
             .toggleStyle(.button)
             .controlSize(.small)
           }
@@ -2853,54 +2911,19 @@ struct MacroEditorSheet: View {
     case .rightGUI: return "RCmd"
     }
   }
-
-  private func readableKeyLabel(forUsage usage: Int) -> String {
-    switch usage {
-    case 0x04...0x1D:
-      let scalarValue = 65 + (usage - 0x04)
-      return String(Character(UnicodeScalar(scalarValue)!))
-    case 0x1E...0x26:
-      return String(usage - 0x1D)
-    case 0x27:
-      return "0"
-    case 0x28: return "Enter"
-    case 0x29: return "Esc"
-    case 0x2A: return "Backspace"
-    case 0x2B: return "Tab"
-    case 0x2C: return "Space"
-    case 0x2D: return "-"
-    case 0x2E: return "="
-    case 0x2F: return "["
-    case 0x30: return "]"
-    case 0x31: return "\\"
-    case 0x33: return ";"
-    case 0x34: return "'"
-    case 0x35: return "`"
-    case 0x36: return ","
-    case 0x37: return "."
-    case 0x38: return "/"
-    case 0x3A...0x45:
-      return "F\(usage - 0x39)"
-    case 0x4F: return "Right"
-    case 0x50: return "Left"
-    case 0x51: return "Down"
-    case 0x52: return "Up"
-    default:
-      return "?"
-    }
-  }
 }
 
 struct MacrosView: View {
   @StateObject private var recorder = MacroRecorder()
   @State private var macros: [Macro] = []
   @State private var groups: [String] = []
-  @State private var status = "Not loaded"
+  @State private var status = ""
   @State private var showSaveSheet = false
+  @State private var confirmDiscard = false
   @State private var newMacroName = ""
   @State private var showCreateGroupSheet = false
   @State private var newGroupName = ""
-  @State private var editSession: MacroEditSession? = nil
+  @State private var editingMacro: Macro?
   @State private var deletePrompt: MacroDeletePrompt? = nil
   @State private var groupDeletePrompt: GroupDeletePrompt? = nil
   @State private var expandedGroups: Set<String> = []
@@ -2908,11 +2931,6 @@ struct MacrosView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      Text("Macros")
-        .font(.largeTitle)
-        .bold()
-      Text("Manage macro recordings and delays.")
-        .foregroundStyle(.secondary)
       HStack(spacing: 12) {
         Button("Reload Macros") {
           loadMacros()
@@ -2933,24 +2951,64 @@ struct MacrosView: View {
         Text(status)
           .foregroundStyle(.secondary)
       }
+      .disabled(editingMacro != nil)
       if recorder.isRecording {
         Text("Recording... \(recorder.steps.count) steps captured")
           .foregroundStyle(.secondary)
       }
-      if macros.isEmpty {
-        Text("No macros defined yet.")
+      if macros.isEmpty && groups.isEmpty {
+        Text("Record a macro or create a group to get started.")
           .foregroundStyle(.secondary)
+        Spacer()
       } else {
-        List {
-          ForEach(groups, id: \.self) { group in
-            let grouped = groupedMacros(group)
+        HSplitView {
+          List {
+            ForEach(groups, id: \.self) { group in
+              let grouped = groupedMacros(group)
+              Section {
+                if expandedGroups.contains(group) {
+                  if grouped.isEmpty {
+                    Text("No macros in this group.")
+                      .foregroundStyle(.secondary)
+                  } else {
+                    ForEach(grouped, id: \.id) { macro in
+                      macroRow(macro)
+                    }
+                  }
+                }
+              } header: {
+                HStack {
+                  Button {
+                    toggleGroup(group)
+                  } label: {
+                    HStack(spacing: 6) {
+                      Image(systemName: expandedGroups.contains(group) ? "chevron.down" : "chevron.right")
+                      Text(group)
+                    }
+                  }
+                  .buttonStyle(.plain)
+                  Spacer()
+                  Text("\(grouped.count)")
+                    .foregroundStyle(.secondary)
+                  Button(role: .destructive) {
+                    groupDeletePrompt = GroupDeletePrompt(name: group)
+                  } label: {
+                    Image(systemName: "trash")
+                  }
+                  .buttonStyle(.borderless)
+                  .accessibilityLabel("Remove group \(group)")
+                  .help("Remove group and keep its macros")
+                }
+              }
+            }
+
             Section {
-              if expandedGroups.contains(group) {
-                if grouped.isEmpty {
-                  Text("No macros in this group.")
+              if isUngroupedExpanded {
+                if ungroupedMacros.isEmpty {
+                  Text("No ungrouped macros.")
                     .foregroundStyle(.secondary)
                 } else {
-                  ForEach(grouped, id: \.id) { macro in
+                  ForEach(ungroupedMacros, id: \.id) { macro in
                     macroRow(macro)
                   }
                 }
@@ -2958,81 +3016,67 @@ struct MacrosView: View {
             } header: {
               HStack {
                 Button {
-                  toggleGroup(group)
+                  isUngroupedExpanded.toggle()
                 } label: {
                   HStack(spacing: 6) {
-                    Image(systemName: expandedGroups.contains(group) ? "chevron.down" : "chevron.right")
-                    Text(group)
+                    Image(systemName: isUngroupedExpanded ? "chevron.down" : "chevron.right")
+                    Text("Ungrouped")
                   }
                 }
                 .buttonStyle(.plain)
                 Spacer()
-                Text("\(grouped.count)")
+                Text("\(ungroupedMacros.count)")
                   .foregroundStyle(.secondary)
-                Button(role: .destructive) {
-                  groupDeletePrompt = GroupDeletePrompt(name: group)
-                } label: {
-                  Image(systemName: "trash")
-                }
-                .buttonStyle(.borderless)
               }
             }
           }
-
-          Section {
-            if isUngroupedExpanded {
-              if ungroupedMacros.isEmpty {
-                Text("No ungrouped macros.")
-                  .foregroundStyle(.secondary)
-              } else {
-                ForEach(ungroupedMacros, id: \.id) { macro in
-                  macroRow(macro)
-                }
+          .frame(minWidth: 200, idealWidth: 290, maxWidth: editingMacro == nil ? .infinity : 360)
+          .disabled(editingMacro != nil || recorder.isRecording)
+          if let macro = editingMacro {
+            MacroEditor(
+              macro: macro,
+              availableGroups: groups,
+              onSave: saveEditedMacro,
+              onCancel: {
+                editingMacro = nil
               }
-            }
-          } header: {
-            HStack {
-              Button {
-                isUngroupedExpanded.toggle()
-              } label: {
-                HStack(spacing: 6) {
-                  Image(systemName: isUngroupedExpanded ? "chevron.down" : "chevron.right")
-                  Text("Ungrouped")
-                }
-              }
-              .buttonStyle(.plain)
-              Spacer()
-              Text("\(ungroupedMacros.count)")
-                .foregroundStyle(.secondary)
-            }
+            )
           }
         }
       }
-      Spacer()
     }
-    .padding(24)
-    .onAppear(perform: loadMacros)
+    .padding(16)
+    .onAppear {
+      if editingMacro == nil { loadMacros() }
+    }
     .sheet(isPresented: $showSaveSheet) {
       VStack(alignment: .leading, spacing: 12) {
         Text("Save Macro")
           .font(.headline)
+        if status.hasPrefix("Failed") { Text(status).foregroundStyle(.red) }
         TextField("Macro name", text: $newMacroName)
           .textFieldStyle(.roundedBorder)
         HStack(spacing: 12) {
-          Button("Discard") {
-            showSaveSheet = false
-            recorder.stop()
-            recorder.clear()
-          }
+          Button("Discard…", role: .destructive) { confirmDiscard = true }
+            .keyboardShortcut(.cancelAction)
+            .alert("Discard this recording?", isPresented: $confirmDiscard) {
+              Button("Keep Editing", role: .cancel) {}
+              Button("Discard", role: .destructive) {
+                showSaveSheet = false
+                recorder.clear()
+              }
+            }
           Spacer()
           Button("Save") {
             saveRecordedMacro()
           }
+          .keyboardShortcut(.defaultAction)
           .disabled(newMacroName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
       }
       .padding(20)
       .frame(width: 420)
+      .interactiveDismissDisabled()
     }
     .sheet(isPresented: $showCreateGroupSheet) {
       VStack(alignment: .leading, spacing: 12) {
@@ -3044,29 +3088,19 @@ struct MacrosView: View {
           Button("Cancel") {
             showCreateGroupSheet = false
           }
+          .keyboardShortcut(.cancelAction)
           Spacer()
           Button("Create") {
             createGroup()
           }
+          .keyboardShortcut(.defaultAction)
           .disabled(newGroupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
       }
       .padding(20)
       .frame(width: 420)
     }
-    .sheet(item: $editSession) { session in
-      MacroEditorSheet(
-        macro: session.macro,
-        availableGroups: groups,
-        onSave: { updated in
-          saveEditedMacro(updated)
-          editSession = nil
-        },
-        onCancel: {
-          editSession = nil
-        }
-      )
-    }
+
     .alert(item: $deletePrompt) { prompt in
       Alert(
         title: Text("Delete Macro"),
@@ -3098,7 +3132,7 @@ struct MacrosView: View {
       macros = normalized.macros
       groups = normalized.groups
       expandedGroups = expandedGroups.intersection(Set(normalized.groups))
-      status = "Loaded \(normalized.macros.count) macros in \(normalized.groups.count) groups"
+      status = ""
     } catch {
       status = "Failed: \(error.localizedDescription)"
     }
@@ -3126,11 +3160,11 @@ struct MacrosView: View {
     let name = newMacroName.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !name.isEmpty else { return }
     let macro = Macro(id: UUID(), name: name, group: nil, steps: recorder.steps)
-    persistLibrary(
+    guard persistLibrary(
       macros: macros + [macro],
       groups: groups,
       successMessage: "Saved macro: \(name)"
-    )
+    ) else { return }
     showSaveSheet = false
     recorder.clear()
   }
@@ -3142,11 +3176,13 @@ struct MacrosView: View {
     } else {
       updatedMacros.append(macro)
     }
-    persistLibrary(
+    if persistLibrary(
       macros: updatedMacros,
       groups: groups,
       successMessage: "Updated macro: \(macro.name)"
-    )
+    ) {
+      editingMacro = nil
+    }
   }
 
   private func deleteMacro(id: UUID, name: String) {
@@ -3197,7 +3233,8 @@ struct MacrosView: View {
     )
   }
 
-  private func persistLibrary(macros: [Macro], groups: [String], successMessage: String) {
+  @discardableResult
+  private func persistLibrary(macros: [Macro], groups: [String], successMessage: String) -> Bool {
     let url = ensureMacrosFile(at: macrosURL())
     let normalized = normalizedState(macros: macros, groups: groups)
     do {
@@ -3207,8 +3244,10 @@ struct MacrosView: View {
       self.groups = normalized.groups
       DaemonController.shared.reloadConfigs()
       status = successMessage
+      return true
     } catch {
       status = "Failed to write macros: \(error.localizedDescription)"
+      return false
     }
   }
 
@@ -3275,19 +3314,29 @@ struct MacrosView: View {
       VStack(alignment: .leading, spacing: 4) {
         Text(macro.name)
           .font(.headline)
+          .lineLimit(2)
+          .help(macro.name)
         Text("\(macro.steps.count) steps")
           .foregroundStyle(.secondary)
       }
       Spacer()
-      Button("Edit") {
-        editSession = MacroEditSession(macro: macro)
+      Button {
+        editingMacro = macro
+      } label: {
+        Label("Edit", systemImage: "pencil")
       }
-      .buttonStyle(.borderless)
-      Button("Delete", role: .destructive) {
+      .help("Edit " + macro.name)
+      .accessibilityLabel("Edit " + macro.name)
+      Button(role: .destructive) {
         deletePrompt = MacroDeletePrompt(id: macro.id, name: macro.name)
+      } label: {
+        Label("Delete", systemImage: "trash")
       }
-      .buttonStyle(.borderless)
+      .help("Delete " + macro.name)
+      .accessibilityLabel("Delete " + macro.name)
     }
+    .labelStyle(.iconOnly)
+    .buttonStyle(.borderless)
   }
 
   private func macrosURL() -> URL {
@@ -3505,10 +3554,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     menu.addItem(NSMenuItem.separator())
     menu.addItem(NSMenuItem(title: "Quit Gehenna", action: #selector(quitApp), keyEquivalent: "q"))
     menu.items.forEach { $0.target = self }
+    menu.autoenablesItems = false
     item.menu = menu
     statusItem = item
     statusMenuItem = statusMenu
     profileMenuItem = profileItem
+    refreshMenuStatus()
   }
 
   @objc private func showApp() {
@@ -3539,6 +3590,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
   private func refreshMenuStatus() {
     controller.refreshStatus()
+    for item in statusItem?.menu?.items ?? [] {
+      switch item.action {
+      case #selector(startDaemon): item.isEnabled = !controller.isRunning
+      case #selector(stopDaemon), #selector(restartDaemon), #selector(reloadConfigs):
+        item.isEnabled = controller.isRunning
+      default: break
+      }
+    }
     let statusText = controller.isRunning ? "Running" : "Stopped"
     let statusTitle = "Status: \(statusText) • Layer \(controller.currentLayer)"
     if statusMenuItem?.title != statusTitle {
