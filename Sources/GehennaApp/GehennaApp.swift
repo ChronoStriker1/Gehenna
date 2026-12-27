@@ -21,7 +21,7 @@ enum AppSettingKey {
 }
 
 enum AppInfo {
-  static let version = "0.7.6"
+  static let version = "0.7.7"
 }
 
 private let gehennaDaemonModeFlag = DaemonProcessMatcher.daemonModeFlag
@@ -1164,7 +1164,16 @@ struct StatusView: View {
   }
 }
 
+private extension ColorScheme {
+  var keypadSurface: Color {
+    self == .dark
+      ? Color(red: 0.085, green: 0.10, blue: 0.13)
+      : Color(red: 0.83, green: 0.85, blue: 0.88)
+  }
+}
+
 struct LightingView: View {
+  @Environment(\.colorScheme) private var colorScheme
   private let controller = DaemonController.shared
   @State private var diagnostics = ""
   @State private var readbackHex: String?
@@ -1186,7 +1195,7 @@ struct LightingView: View {
       }
       .frame(height: 44)
       .padding(18)
-      .background(Color(red: 0.085, green: 0.10, blue: 0.13), in: RoundedRectangle(cornerRadius: 14))
+      .background(colorScheme.keypadSurface, in: RoundedRectangle(cornerRadius: 14))
       .accessibilityLabel("Lighting color preview")
       GroupBox("Effect") {
         VStack(alignment: .leading, spacing: 14) {
@@ -1402,19 +1411,23 @@ struct LightingView: View {
 }
 
 private struct KeycapStyle: ButtonStyle {
+  @Environment(\.colorScheme) private var colorScheme
   let accent: Color
   @State private var hovering = false
 
   func makeBody(configuration: Configuration) -> some View {
     let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+    let dark = colorScheme == .dark
+    let top = dark ? (hovering ? 0.24 : 0.15) : 1.0
+    let bottom = dark ? 0.07 : (hovering ? 0.96 : 0.65)
     return configuration.label
-      .foregroundStyle(.white)
+      .foregroundStyle(.primary)
       .background {
-        shape.fill(LinearGradient(colors: [.white.opacity(hovering ? 0.24 : 0.15), .white.opacity(0.07)],
+        shape.fill(LinearGradient(colors: [.white.opacity(top), .white.opacity(bottom)],
                                   startPoint: .top, endPoint: .bottom))
       }
-      .overlay(shape.strokeBorder(hovering ? accent : .white.opacity(0.19), lineWidth: 1))
-      .shadow(color: .black.opacity(0.4), radius: 2, y: 2)
+      .overlay(shape.strokeBorder(hovering ? accent : Color.primary.opacity(dark ? 0.19 : 0.12), lineWidth: 1))
+      .shadow(color: .black.opacity(dark ? 0.4 : 0.12), radius: 2, y: 2)
       .offset(y: configuration.isPressed ? 2 : 0)
       .contentShape(shape)
       .onHover { hovering = $0 }
@@ -1422,6 +1435,7 @@ private struct KeycapStyle: ButtonStyle {
 }
 
 struct KeymapView: View {
+  @Environment(\.colorScheme) private var colorScheme
   private let controller = DaemonController.shared
   @State private var layoutRows: [[String]] = []
   @State private var mappingStatus = ""
@@ -1463,7 +1477,7 @@ struct KeymapView: View {
               }
             }
           }
-          Divider().overlay(Color.white.opacity(0.12))
+          Divider().overlay(Color.primary.opacity(0.12))
           VStack(alignment: .leading, spacing: 9) {
             Label("D-Pad", systemImage: "dpad").font(.headline)
             dpadGrid()
@@ -1478,11 +1492,11 @@ struct KeymapView: View {
           .layoutPriority(-1)
         }
         .labelStyle(.titleAndIcon)
-        .foregroundStyle(.white)
+        .foregroundStyle(.primary)
         .tint(keyAccent)
         .fixedSize(horizontal: false, vertical: true)
         .padding(18)
-        .background(Color(red: 0.085, green: 0.10, blue: 0.13), in: RoundedRectangle(cornerRadius: 16))
+        .background(colorScheme.keypadSurface, in: RoundedRectangle(cornerRadius: 16))
       }
       Spacer(minLength: 0)
     }
@@ -1543,6 +1557,13 @@ struct KeymapView: View {
   }
 
   private var keyAccent: Color {
+    if colorScheme == .light {
+      switch selectedLayer {
+      case "2": return Color(red: 0.02, green: 0.39, blue: 0.22)
+      case "3": return Color(red: 0.03, green: 0.32, blue: 0.61)
+      default: return Color(red: 0.65, green: 0.19, blue: 0.10)
+      }
+    }
     switch selectedLayer {
     case "2": return Color(red: 0.53, green: 0.94, blue: 0.69)
     case "3": return Color(red: 0.47, green: 0.81, blue: 1)
