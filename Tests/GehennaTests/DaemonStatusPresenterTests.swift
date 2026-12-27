@@ -52,6 +52,30 @@ final class DaemonStatusPresenterTests: XCTestCase {
     XCTAssertEqual(presenter.refresh(isRunning: false, pid: 0, now: start.addingTimeInterval(3600)), "Failed to start daemon.")
   }
 
+  func testNewClientImmediatelyReceivesLatestStatus() throws {
+    var pair: [Int32] = [-1, -1]
+    try XCTSkipUnless(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+    defer { close(pair[0]); close(pair[1]) }
+    let publisher = StatusPublisher()
+    for layer in [1, 3] {
+      publisher.publish(DaemonStatus(
+        pid: 123, deviceName: "Razer Tartarus Pro", connected: true, layer: layer,
+        layerModifier: false, profileName: "Default", bundleId: nil, lastEvent: nil,
+        keymapPopupToken: nil, keymapPopupVisible: false, updatedAt: "2026-12-25T00:00:00Z"
+      ))
+    }
+    publisher.addClient(pair[0])
+    var bytes = [UInt8](repeating: 0, count: 4096)
+    let count = recv(pair[1], &bytes, bytes.count, MSG_DONTWAIT)
+    guard count > 4 else { return XCTFail("Missing initial status frame") }
+    let length = bytes.prefix(4).reduce(0) { $0 * 256 + Int($1) }
+    XCTAssertEqual(length, count - 4)
+    let status = try JSONDecoder().decode(DaemonStatus.self, from: Data(bytes[4..<count]))
+    XCTAssertTrue(status.connected)
+    XCTAssertEqual(status.layer, 3)
+    XCTAssertEqual(status.profileName, "Default")
+  }
+
   func testLiveStateResetClearsConnectedEventProfileAndPopup() {
     var liveState = DaemonLiveState()
     liveState.apply(

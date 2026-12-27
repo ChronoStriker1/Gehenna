@@ -340,44 +340,36 @@ final class StatusPublisher {
   private let queue = DispatchQueue(label: "gehenna.status.publisher")
   private var clients: [Int32] = []
 
+  private var latestFrame: Data?
+
   func addClient(_ fd: Int32) {
     queue.sync {
       var one: Int32 = 1
       _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+      if let latestFrame, !sendFrame(latestFrame, to: fd) {
+        close(fd)
+        return
+      }
       clients.append(fd)
     }
+  }
+
+  private func sendFrame(_ frame: Data, to fd: Int32) -> Bool {
+    frame.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) == $0.count }
   }
 
   func publish(_ status: DaemonStatus) {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.withoutEscapingSlashes]
     guard let payload = try? encoder.encode(status) else { return }
-    var closed: [Int32] = []
+    var frame = withUnsafeBytes(of: UInt32(payload.count).bigEndian) { Data($0) }
+    frame.append(payload)
     queue.sync {
-      for fd in clients {
-        var length = UInt32(payload.count).bigEndian
-        let headerResult = withUnsafeBytes(of: &length) { ptr in
-          write(fd, ptr.baseAddress, ptr.count)
-        }
-        if headerResult != MemoryLayout<UInt32>.size {
-          closed.append(fd)
-          continue
-        }
-        let bodyResult = payload.withUnsafeBytes { ptr in
-          write(fd, ptr.baseAddress, payload.count)
-        }
-        if bodyResult != payload.count {
-          closed.append(fd)
-        }
-      }
-      if !closed.isEmpty {
-        clients.removeAll { fd in
-          if closed.contains(fd) {
-            close(fd)
-            return true
-          }
-          return false
-        }
+      latestFrame = frame
+      clients.removeAll { fd in
+        guard !sendFrame(frame, to: fd) else { return false }
+        close(fd)
+        return true
       }
     }
   }

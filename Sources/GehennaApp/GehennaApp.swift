@@ -21,7 +21,7 @@ enum AppSettingKey {
 }
 
 enum AppInfo {
-  static let version = "0.7.5"
+  static let version = "0.7.6"
 }
 
 private let gehennaDaemonModeFlag = DaemonProcessMatcher.daemonModeFlag
@@ -874,19 +874,50 @@ final class DaemonController: ObservableObject {
 
 }
 
+struct DeviceHeader: View {
+  @ObservedObject private var controller = DaemonController.shared
+
+  var body: some View {
+    HStack(spacing: 10) {
+      Image(systemName: "square.grid.3x3.fill")
+        .font(.title2)
+        .foregroundStyle(Color.accentColor)
+      Text("Tartarus Pro").font(.title2.bold())
+      Spacer()
+      if controller.isRunning {
+        if let name = controller.profileName {
+          Text(name).lineLimit(1).help(name)
+        }
+        Text("Layer \(controller.currentLayer)").foregroundStyle(.secondary)
+        Divider().frame(height: 16)
+      }
+      Circle()
+        .fill(controller.isRunning && controller.deviceConnected ? Color.green : Color.secondary)
+        .frame(width: 8, height: 8)
+      Text(controller.isRunning ? (controller.deviceConnected ? "Connected" : "Disconnected") : "Daemon stopped")
+        .font(.callout.weight(.medium))
+    }
+    .padding(.horizontal, 22)
+    .padding(.vertical, 10)
+  }
+}
+
 struct ContentView: View {
   private let controller = DaemonController.shared
 
   var body: some View {
-    TabView {
-      KeymapView()
-        .tabItem { Label("Keymap", systemImage: "keyboard") }
-      MacrosView()
-        .tabItem { Label("Macros", systemImage: "bolt.horizontal") }
-      LightingView()
-        .tabItem { Label("Lighting", systemImage: "lightbulb") }
-      StatusView()
-        .tabItem { Label("Status", systemImage: "waveform.path") }
+    VStack(spacing: 0) {
+      DeviceHeader()
+      TabView {
+        KeymapView()
+          .tabItem { Label("Keymap", systemImage: "keyboard") }
+        MacrosView()
+          .tabItem { Label("Macros", systemImage: "bolt.horizontal") }
+        LightingView()
+          .tabItem { Label("Lighting", systemImage: "lightbulb") }
+        StatusView()
+          .tabItem { Label("Status", systemImage: "waveform.path") }
+      }
     }
     .frame(minWidth: 900, idealWidth: 980, minHeight: 660, idealHeight: 700)
     .onAppear {
@@ -1145,6 +1176,18 @@ struct LightingView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
+      HStack(spacing: 5) {
+        ForEach(0..<20, id: \.self) { index in
+          let color = previewColor(index)
+          RoundedRectangle(cornerRadius: 5)
+            .fill(color.opacity(liveBrightness / 255))
+            .shadow(color: color.opacity(liveBrightness / 510), radius: 7)
+        }
+      }
+      .frame(height: 44)
+      .padding(18)
+      .background(Color(red: 0.085, green: 0.10, blue: 0.13), in: RoundedRectangle(cornerRadius: 14))
+      .accessibilityLabel("Lighting color preview")
       GroupBox("Effect") {
         VStack(alignment: .leading, spacing: 14) {
           HStack(spacing: 12) {
@@ -1243,6 +1286,17 @@ struct LightingView: View {
     }
     .onReceive(controller.$lightingDiagnostics) { diagnostics = $0 }
     .onReceive(controller.$lightingReadbackHex) { readbackHex = $0 }
+  }
+
+  private func previewColor(_ index: Int) -> Color {
+    if selectedEffect == .off { return .clear }
+    if effectUsesPrimaryColor {
+      let hex = effectUsesSecondaryColor && index >= 10 ? liveEffectColor2 : liveEffectColor1
+      guard let rgb = TartarusProLightingColor.fromHexString(hex) else { return .clear }
+      return Color(.sRGB, red: Double(rgb.r) / 255, green: Double(rgb.g) / 255, blue: Double(rgb.b) / 255)
+    }
+    let position = selectedEffect == .waveLeft ? 19 - index : index
+    return Color(hue: Double(position) / 20, saturation: 0.8, brightness: 1)
   }
 
   private func colorRow(_ title: String, hex: Binding<String>) -> some View {
@@ -1347,10 +1401,29 @@ struct LightingView: View {
 
 }
 
+private struct KeycapStyle: ButtonStyle {
+  let accent: Color
+  @State private var hovering = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+    return configuration.label
+      .foregroundStyle(.white)
+      .background {
+        shape.fill(LinearGradient(colors: [.white.opacity(hovering ? 0.24 : 0.15), .white.opacity(0.07)],
+                                  startPoint: .top, endPoint: .bottom))
+      }
+      .overlay(shape.strokeBorder(hovering ? accent : .white.opacity(0.19), lineWidth: 1))
+      .shadow(color: .black.opacity(0.4), radius: 2, y: 2)
+      .offset(y: configuration.isPressed ? 2 : 0)
+      .contentShape(shape)
+      .onHover { hovering = $0 }
+  }
+}
+
 struct KeymapView: View {
   private let controller = DaemonController.shared
   @State private var layoutRows: [[String]] = []
-  @State private var labels: [String: String] = [:]
   @State private var mappingStatus = ""
   @State private var profilesStatus = ""
   @State private var profilesConfig: ProfilesConfig?
@@ -1379,22 +1452,23 @@ struct KeymapView: View {
         Text("Layout unavailable.")
           .foregroundStyle(.secondary)
       } else {
-        HStack(alignment: .top, spacing: 20) {
-          VStack(alignment: .leading, spacing: 8) {
+        HStack(alignment: .top, spacing: 18) {
+          VStack(alignment: .leading, spacing: 10) {
+            Label("Keypad", systemImage: "keyboard").font(.headline)
             ForEach(layoutRows.indices, id: \.self) { rowIndex in
-              HStack(spacing: 8) {
+              HStack(spacing: 9) {
                 ForEach(layoutRows[rowIndex], id: \.self) { key in
-                  keyButton(keyId: key, height: 68)
+                  keyButton(keyId: key, height: 84)
                 }
               }
             }
           }
-          VStack(alignment: .leading, spacing: 12) {
-            Text("D-Pad")
-              .font(.headline)
+          Divider().overlay(Color.white.opacity(0.12))
+          VStack(alignment: .leading, spacing: 9) {
+            Label("D-Pad", systemImage: "dpad").font(.headline)
             dpadGrid()
-            Text("Wheel")
-              .font(.headline)
+            Label("Wheel", systemImage: "computermouse").font(.headline)
+              .padding(.top, 4)
             extraInputButton(keyId: "wheel.scroll")
             extraInputButton(keyId: "wheel.up")
             extraInputButton(keyId: "wheel.down")
@@ -1403,10 +1477,16 @@ struct KeymapView: View {
           .frame(minWidth: 222, idealWidth: 260, maxWidth: 294)
           .layoutPriority(-1)
         }
+        .labelStyle(.titleAndIcon)
+        .foregroundStyle(.white)
+        .tint(keyAccent)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(18)
+        .background(Color(red: 0.085, green: 0.10, blue: 0.13), in: RoundedRectangle(cornerRadius: 16))
       }
-      Spacer()
+      Spacer(minLength: 0)
     }
-    .padding(20)
+    .padding(16)
     .onAppear {
       loadMapping()
       loadProfiles()
@@ -1420,7 +1500,7 @@ struct KeymapView: View {
     }
     .sheet(item: $editingKey) { key in
       KeyActionEditor(
-        keyId: labels[key.id] ?? extraInputLabel(key.id),
+        keyId: key.id.hasPrefix("k") ? "Key " + key.id.dropFirst() : extraInputLabel(key.id),
         action: currentProfile()?.layers[selectedLayer]?[key.id],
         macros: Array(macrosLookup.values).sorted { $0.name < $1.name },
         onSave: { applyAction($0, for: key.id) },
@@ -1462,53 +1542,60 @@ struct KeymapView: View {
     }
   }
 
+  private var keyAccent: Color {
+    switch selectedLayer {
+    case "2": return Color(red: 0.53, green: 0.94, blue: 0.69)
+    case "3": return Color(red: 0.47, green: 0.81, blue: 1)
+    default: return Color(red: 1, green: 0.61, blue: 0.51)
+    }
+  }
+
   private func keyButton(keyId: String, height: CGFloat) -> some View {
-    let actionLabel = actionDescription(for: keyId)
-    let title = labels[keyId] ?? extraInputLabel(keyId)
+    let action = actionDescription(for: keyId)
+    let numbered = keyId.hasPrefix("k")
+    let title = numbered ? String(keyId.dropFirst()) : extraInputLabel(keyId).replacingOccurrences(of: "D-Pad ", with: "")
+    let name = numbered ? "Key \(title)" : extraInputLabel(keyId)
     return Button {
       editingKey = KeySelection(id: keyId)
     } label: {
-      VStack(spacing: 4) {
-        Text(title.replacingOccurrences(of: "D-Pad ", with: ""))
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        Text(actionLabel)
-          .font(.callout)
-          .lineLimit(2)
-          .minimumScaleFactor(0.85)
+      VStack(spacing: 5) {
+        Text(title)
+          .font(.system(.caption, design: .monospaced).weight(.semibold))
+          .foregroundStyle(keyAccent)
+          .lineLimit(1)
+          .minimumScaleFactor(0.75)
+        Text(action)
+          .font(.system(size: numbered && action.count < 7 ? 20 : 13, weight: .semibold, design: .rounded))
+          .lineLimit(numbered ? 2 : 1)
+          .minimumScaleFactor(0.75)
       }
-      .frame(maxWidth: .infinity, minHeight: height)
-      .background(Color(.controlBackgroundColor))
-      .cornerRadius(8)
+      .padding(.horizontal, 4)
+      .frame(maxWidth: .infinity)
+      .frame(height: height)
     }
-    .buttonStyle(.plain)
-    .help("\(title): \(actionLabel)")
-    .accessibilityLabel(title)
-    .accessibilityValue(actionLabel)
+    .buttonStyle(KeycapStyle(accent: keyAccent))
+    .help("\(name): \(action)")
+    .accessibilityLabel(name)
+    .accessibilityValue(action)
   }
 
   private func extraInputButton(keyId: String) -> some View {
-    let actionLabel = actionDescription(for: keyId)
+    let action = actionDescription(for: keyId)
     return Button {
       editingKey = KeySelection(id: keyId)
     } label: {
       HStack {
-        Text(extraInputLabel(keyId))
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        Text(actionLabel)
-          .font(.callout)
-          .lineLimit(1)
+        Text(extraInputLabel(keyId)).font(.callout).foregroundStyle(keyAccent)
+        Spacer()
+        Text(action).font(.callout.bold()).lineLimit(1)
       }
-      .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-      .padding(.horizontal, 10)
-      .background(Color(.controlBackgroundColor))
-      .cornerRadius(8)
+      .padding(.horizontal, 12)
+      .frame(height: 36)
     }
-    .buttonStyle(.plain)
-    .help("\(extraInputLabel(keyId)): \(actionLabel)")
+    .buttonStyle(KeycapStyle(accent: keyAccent))
+    .help("\(extraInputLabel(keyId)): \(action)")
     .accessibilityLabel(extraInputLabel(keyId))
-    .accessibilityValue(actionLabel)
+    .accessibilityValue(action)
   }
 
   private func dpadGrid() -> some View {
@@ -1634,7 +1721,6 @@ struct KeymapView: View {
     do {
       let mapping = try loader.load(from: url)
       layoutRows = mapping.layout.rows
-      labels = mapping.layout.labels
       mappingStatus = ""
     } catch {
       mappingStatus = "Mapping error: \(error.localizedDescription)"
@@ -2973,9 +3059,12 @@ struct MacrosView: View {
             stopRecording()
           }
         } else {
-          Button("Start Recording") {
+          Button {
             startRecording()
+          } label: {
+            Label("Start Recording", systemImage: "record.circle")
           }
+          .buttonStyle(.borderedProminent)
         }
         Text(status)
           .foregroundStyle(.secondary)
