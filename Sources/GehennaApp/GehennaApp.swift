@@ -888,7 +888,7 @@ struct ContentView: View {
       StatusView()
         .tabItem { Label("Status", systemImage: "waveform.path") }
     }
-    .frame(minWidth: 680, idealWidth: 980, minHeight: 480, idealHeight: 680)
+    .frame(minWidth: 900, idealWidth: 980, minHeight: 660, idealHeight: 700)
     .onAppear {
       controller.startAutoRefresh()
     }
@@ -965,26 +965,51 @@ final class KeymapPopupWindowController {
   }
 }
 
+private struct PageControls: View {
+  @Binding var page: Int
+  let count: Int
+
+  var body: some View {
+    HStack {
+      Button { page -= 1 } label: {
+        Label("Previous page", systemImage: "chevron.left")
+      }
+      .disabled(page == 0)
+      Text("\(page + 1) of \(count)").monospacedDigit()
+      Button { page += 1 } label: {
+        Label("Next page", systemImage: "chevron.right")
+      }
+      .disabled(page + 1 >= count)
+    }
+    .labelStyle(.iconOnly)
+  }
+}
+
 struct StatusView: View {
   @ObservedObject private var controller = DaemonController.shared
   @State private var confirmClear = false
+  @State private var logPage = 0
 
   var body: some View {
-    Form {
-      Section("Razer Tartarus Pro") {
-        statusRow
-        deviceRow
-        controls
+    VStack(alignment: .leading, spacing: 16) {
+      GroupBox("Razer Tartarus Pro") {
+        VStack(alignment: .leading, spacing: 10) {
+          statusRow
+          deviceRow
+          controls
+        }
+        .padding(10)
       }
-      Section("Preferences") {
-        preferences
+      GroupBox("Preferences") {
+        preferences.frame(maxWidth: .infinity, alignment: .leading).padding(10)
       }
       DisclosureGroup("Daemon Log") {
         logViewer
       }
       Text("Gehenna \(AppInfo.version)").foregroundStyle(.secondary)
     }
-    .formStyle(.grouped)
+    .padding(20)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .alert("Clear the daemon log?", isPresented: $confirmClear) {
       Button("Cancel", role: .cancel) {}
       Button("Clear Log", role: .destructive) { controller.clearLog() }
@@ -1083,16 +1108,27 @@ struct StatusView: View {
           controller.setStatusMessage("Log copied to clipboard.")
         }
       }
-      ScrollView {
-        Text(controller.logText)
-          .textSelection(.enabled)
-          .font(.system(.footnote, design: .monospaced))
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(12)
-          .background(Color(.textBackgroundColor))
-          .cornerRadius(8)
+      let lines = controller.logText.components(separatedBy: "\n").flatMap { line -> [String] in
+        var rest = line[...]
+        var chunks: [String] = []
+        repeat {
+          chunks.append(String(rest.prefix(100)))
+          rest = rest.dropFirst(100)
+        } while !rest.isEmpty
+        return chunks
       }
-      .frame(height: 200)
+      let pages = (lines.count + 5) / 6
+      let end = max(0, lines.count - min(logPage, pages - 1) * 6)
+      Text(lines.prefix(end).suffix(6).joined(separator: "\n"))
+        .textSelection(.enabled)
+        .font(.system(.footnote, design: .monospaced))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(Color(.textBackgroundColor))
+        .onChange(of: pages) { logPage = min(logPage, $0 - 1) }
+      if pages > 1 {
+        PageControls(page: $logPage, count: pages)
+      }
     }
   }
 }
@@ -1108,60 +1144,62 @@ struct LightingView: View {
   @State private var liveEffectSpeed = 2
 
   var body: some View {
-    Form {
-      Section("Effect") {
-        HStack(spacing: 12) {
-          Picker("Style", selection: $selectedEffectRaw) {
-            ForEach(TartarusProLightingEffect.allCases, id: \.rawValue) { effect in
-              Text(effectLabel(effect)).tag(effect.rawValue)
-            }
-          }
-          .pickerStyle(.menu)
-          Button("Apply Style") {
-            guard let effect = TartarusProLightingEffect.fromString(selectedEffectRaw) else {
-              return
-            }
-            controller.applyLightingEffect(
-              effect,
-              color1Hex: liveEffectColor1,
-              color2Hex: liveEffectColor2,
-              speed: liveEffectSpeed
-            )
-          }
-          .disabled((effectUsesPrimaryColor && TartarusProLightingColor.fromHexString(liveEffectColor1) == nil)
-            || (effectUsesSecondaryColor && TartarusProLightingColor.fromHexString(liveEffectColor2) == nil))
-        }
-
-        if effectUsesPrimaryColor {
-          colorRow("Primary", hex: $liveEffectColor1)
-        }
-        if effectUsesSecondaryColor {
-          colorRow("Secondary", hex: $liveEffectColor2)
-        }
-
-        if effectUsesSpeed {
+    VStack(alignment: .leading, spacing: 16) {
+      GroupBox("Effect") {
+        VStack(alignment: .leading, spacing: 14) {
           HStack(spacing: 12) {
-            Text("Speed")
-            Slider(
-              value: Binding(
-                get: { Double(liveEffectSpeed) },
-                set: { liveEffectSpeed = Int($0.rounded()) }
-              ),
-              in: speedRange,
-              step: 1
-            )
-            .frame(width: 220)
-            Text("\(liveEffectSpeed)")
-              .font(.system(.footnote, design: .monospaced))
-              .frame(width: 40, alignment: .trailing)
+            Picker("Style", selection: $selectedEffectRaw) {
+              ForEach(TartarusProLightingEffect.allCases, id: \.rawValue) { effect in
+                Text(effectLabel(effect)).tag(effect.rawValue)
+              }
+            }
+            .pickerStyle(.menu)
+            Button("Apply Style") {
+              guard let effect = TartarusProLightingEffect.fromString(selectedEffectRaw) else {
+                return
+              }
+              controller.applyLightingEffect(
+                effect,
+                color1Hex: liveEffectColor1,
+                color2Hex: liveEffectColor2,
+                speed: liveEffectSpeed
+              )
+            }
+            .disabled((effectUsesPrimaryColor && TartarusProLightingColor.fromHexString(liveEffectColor1) == nil)
+              || (effectUsesSecondaryColor && TartarusProLightingColor.fromHexString(liveEffectColor2) == nil))
+          }
+
+          if effectUsesPrimaryColor {
+            colorRow("Primary", hex: $liveEffectColor1)
+          }
+          if effectUsesSecondaryColor {
+            colorRow("Secondary", hex: $liveEffectColor2)
+          }
+
+          if effectUsesSpeed {
+            HStack(spacing: 12) {
+              Text("Speed")
+              Slider(
+                value: Binding(
+                  get: { Double(liveEffectSpeed) },
+                  set: { liveEffectSpeed = Int($0.rounded()) }
+                ),
+                in: speedRange,
+                step: 1
+              )
+              .frame(width: 220)
+              Text("\(liveEffectSpeed)")
+                .font(.system(.footnote, design: .monospaced))
+                .frame(width: 40, alignment: .trailing)
+            }
           }
         }
+        .padding(10)
       }
-      Section {
+      GroupBox("Brightness") {
         HStack(spacing: 12) {
-          Text("Brightness")
           Slider(value: $liveBrightness, in: 0...255, step: 1)
-            .frame(width: 220)
+            .accessibilityLabel("Brightness")
           Text("\(Int(liveBrightness))")
             .font(.system(.footnote, design: .monospaced))
             .frame(width: 40, alignment: .trailing)
@@ -1170,11 +1208,12 @@ struct LightingView: View {
           }
         }
       }
-      Section {
+      GroupBox {
         HStack {
           Button("Diagnostics") {
             controller.lightingDiagnosticsReadback()
           }
+          Spacer()
           if let readback = readbackHex {
             Text("Readback: \(readback)")
               .font(.system(.footnote, design: .monospaced))
@@ -1189,7 +1228,8 @@ struct LightingView: View {
         }
       }
     }
-    .formStyle(.grouped)
+    .padding(20)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .onAppear {
       liveBrightness = Double(controller.startupLightingBrightness)
       selectedEffectRaw = controller.startupLightingEffect
@@ -1317,9 +1357,11 @@ struct KeymapView: View {
   @State private var macrosLookup: [UUID: Macro] = [:]
   @State private var selectedProfileId: UUID?
   @State private var selectedLayer = "1"
-  @State private var editingKeyId: String?
-  @State private var editingAction: Action?
-  @State private var showEditor = false
+  private struct KeySelection: Identifiable {
+    let id: String
+  }
+
+  @State private var editingKey: KeySelection?
   @State private var perAppBundleId = ""
   @State private var perAppStatus: String? = nil
   @State private var showCreateProfile = false
@@ -1331,42 +1373,40 @@ struct KeymapView: View {
   @State private var editingProfile = false
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
-        controls
-        if layoutRows.isEmpty {
-          Text("Layout unavailable.")
-            .foregroundStyle(.secondary)
-        } else {
-          HStack(alignment: .top, spacing: 20) {
-            VStack(alignment: .leading, spacing: 8) {
-              ForEach(layoutRows.indices, id: \.self) { rowIndex in
-                HStack(spacing: 8) {
-                  ForEach(layoutRows[rowIndex], id: \.self) { key in
-                    keyButton(keyId: key, height: 68)
-                  }
+    VStack(alignment: .leading, spacing: 16) {
+      controls
+      if layoutRows.isEmpty {
+        Text("Layout unavailable.")
+          .foregroundStyle(.secondary)
+      } else {
+        HStack(alignment: .top, spacing: 20) {
+          VStack(alignment: .leading, spacing: 8) {
+            ForEach(layoutRows.indices, id: \.self) { rowIndex in
+              HStack(spacing: 8) {
+                ForEach(layoutRows[rowIndex], id: \.self) { key in
+                  keyButton(keyId: key, height: 68)
                 }
               }
             }
-            VStack(alignment: .leading, spacing: 12) {
-              Text("D-Pad")
-                .font(.headline)
-              dpadGrid()
-              Text("Wheel")
-                .font(.headline)
-              extraInputButton(keyId: "wheel.scroll")
-              extraInputButton(keyId: "wheel.up")
-              extraInputButton(keyId: "wheel.down")
-              extraInputButton(keyId: "wheel.click")
-            }
-            .frame(minWidth: 222, idealWidth: 260, maxWidth: 294)
-            .layoutPriority(-1)
           }
+          VStack(alignment: .leading, spacing: 12) {
+            Text("D-Pad")
+              .font(.headline)
+            dpadGrid()
+            Text("Wheel")
+              .font(.headline)
+            extraInputButton(keyId: "wheel.scroll")
+            extraInputButton(keyId: "wheel.up")
+            extraInputButton(keyId: "wheel.down")
+            extraInputButton(keyId: "wheel.click")
+          }
+          .frame(minWidth: 222, idealWidth: 260, maxWidth: 294)
+          .layoutPriority(-1)
         }
-        Spacer()
       }
-      .padding(20)
+      Spacer()
     }
+    .padding(20)
     .onAppear {
       loadMapping()
       loadProfiles()
@@ -1378,20 +1418,14 @@ struct KeymapView: View {
       syncPerAppBundleId()
       syncDpadMode()
     }
-    .sheet(isPresented: $showEditor) {
-      if let keyId = editingKeyId {
-        KeyActionEditor(
-          keyId: labels[keyId] ?? extraInputLabel(keyId),
-          action: editingAction,
-          macros: Array(macrosLookup.values).sorted { $0.name < $1.name },
-          onSave: { newAction in
-            applyAction(newAction, for: keyId)
-          },
-          onCancel: {
-            showEditor = false
-          }
-        )
-      }
+    .sheet(item: $editingKey) { key in
+      KeyActionEditor(
+        keyId: labels[key.id] ?? extraInputLabel(key.id),
+        action: currentProfile()?.layers[selectedLayer]?[key.id],
+        macros: Array(macrosLookup.values).sorted { $0.name < $1.name },
+        onSave: { applyAction($0, for: key.id) },
+        onCancel: { editingKey = nil }
+      )
     }
     .sheet(isPresented: $showCreateProfile) {
       VStack(alignment: .leading, spacing: 12) {
@@ -1432,7 +1466,7 @@ struct KeymapView: View {
     let actionLabel = actionDescription(for: keyId)
     let title = labels[keyId] ?? extraInputLabel(keyId)
     return Button {
-      beginEdit(keyId: keyId)
+      editingKey = KeySelection(id: keyId)
     } label: {
       VStack(spacing: 4) {
         Text(title.replacingOccurrences(of: "D-Pad ", with: ""))
@@ -1456,7 +1490,7 @@ struct KeymapView: View {
   private func extraInputButton(keyId: String) -> some View {
     let actionLabel = actionDescription(for: keyId)
     return Button {
-      beginEdit(keyId: keyId)
+      editingKey = KeySelection(id: keyId)
     } label: {
       HStack {
         Text(extraInputLabel(keyId))
@@ -1491,7 +1525,7 @@ struct KeymapView: View {
             if let keyId = rows[row][col] {
               keyButton(keyId: keyId, height: 50)
             } else {
-              Color.clear.frame(maxWidth: .infinity, minHeight: 50)
+              Color.clear.frame(height: 50)
             }
           }
         }
@@ -1867,18 +1901,6 @@ struct KeymapView: View {
     }
   }
 
-  private func beginEdit(keyId: String) {
-    editingKeyId = keyId
-    if let profile = currentProfile(),
-       let layer = profile.layers[selectedLayer],
-       let action = layer[keyId] {
-      editingAction = action
-    } else {
-      editingAction = Action(type: .disabled)
-    }
-    showEditor = true
-  }
-
   private func applyAction(_ action: Action, for keyId: String) {
     guard var config = profilesConfig,
           let profileIndex = config.profiles.firstIndex(where: { $0.id == selectedProfileId }) else {
@@ -1902,7 +1924,7 @@ struct KeymapView: View {
     guard writeProfiles(config) else { return }
     profilesConfig = config
     DaemonController.shared.reloadConfigs()
-    showEditor = false
+    editingKey = nil
   }
 
   private func setActiveProfile() {
@@ -2581,6 +2603,8 @@ struct MacroEditor: View {
   @State private var name: String
   @State private var selectedGroup: String?
   @State private var splitKeyEvents: Bool
+  @State private var stepPage = 0
+  @State private var priorStepCount = 0
   @State private var steps: [EditableMacroStep]
 
   init(
@@ -2625,14 +2649,12 @@ struct MacroEditor: View {
         Text("No steps in this macro.")
           .foregroundStyle(.secondary)
       } else {
-        ScrollView() {
-          LazyVStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(steps.indices), id: \.self) { index in
-              macroStepRow(index: index)
-            }
-          }
+        ForEach(Array(steps.indices.dropFirst(stepPage * 3).prefix(3)), id: \.self) { index in
+          macroStepRow(index: index)
         }
-        .frame(minHeight: 90, maxHeight: .infinity)
+        if steps.count > 3 {
+          PageControls(page: $stepPage, count: (steps.count + 2) / 3)
+        }
       }
 
       HStack(spacing: 12) {
@@ -2695,7 +2717,13 @@ struct MacroEditor: View {
       }
     }
     .padding(12)
-    .frame(minWidth: 400)
+    .frame(minWidth: 440, maxHeight: .infinity, alignment: .topLeading)
+    .onAppear { priorStepCount = steps.count }
+    .onChange(of: steps.count) { count in
+      let last = max(0, count - 1) / 3
+      stepPage = count > priorStepCount ? last : min(last, stepPage)
+      priorStepCount = count
+    }
   }
 
   private func macroStepRow(index: Int) -> some View {
@@ -2897,6 +2925,7 @@ struct MacroEditor: View {
     }
     let step = steps.remove(at: source)
     steps.insert(step, at: destination)
+    stepPage = destination / 3
   }
 
   private func shortModifierName(_ modifier: HIDModifier) -> String {
@@ -2926,8 +2955,8 @@ struct MacrosView: View {
   @State private var editingMacro: Macro?
   @State private var deletePrompt: MacroDeletePrompt? = nil
   @State private var groupDeletePrompt: GroupDeletePrompt? = nil
-  @State private var expandedGroups: Set<String> = []
-  @State private var isUngroupedExpanded = false
+  @State private var libraryGroup: String?
+  @State private var libraryPage = 0
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
@@ -2962,75 +2991,43 @@ struct MacrosView: View {
         Spacer()
       } else {
         HSplitView {
-          List {
-            ForEach(groups, id: \.self) { group in
-              let grouped = groupedMacros(group)
-              Section {
-                if expandedGroups.contains(group) {
-                  if grouped.isEmpty {
-                    Text("No macros in this group.")
-                      .foregroundStyle(.secondary)
-                  } else {
-                    ForEach(grouped, id: \.id) { macro in
-                      macroRow(macro)
-                    }
-                  }
+          VStack(alignment: .leading, spacing: 12) {
+            HStack {
+              Picker("Group", selection: $libraryGroup) {
+                Text("Ungrouped (\(ungroupedMacros.count))").tag(String?.none)
+                ForEach(groups, id: \.self) { group in
+                  Text("\(group) (\(groupedMacros(group).count))").tag(Optional(group))
                 }
-              } header: {
-                HStack {
-                  Button {
-                    toggleGroup(group)
-                  } label: {
-                    HStack(spacing: 6) {
-                      Image(systemName: expandedGroups.contains(group) ? "chevron.down" : "chevron.right")
-                      Text(group)
-                    }
-                  }
-                  .buttonStyle(.plain)
-                  Spacer()
-                  Text("\(grouped.count)")
-                    .foregroundStyle(.secondary)
-                  Button(role: .destructive) {
-                    groupDeletePrompt = GroupDeletePrompt(name: group)
-                  } label: {
-                    Image(systemName: "trash")
-                  }
-                  .buttonStyle(.borderless)
-                  .accessibilityLabel("Remove group \(group)")
-                  .help("Remove group and keep its macros")
+              }
+              .onChange(of: libraryGroup) { _ in libraryPage = 0 }
+              if let group = libraryGroup {
+                Button(role: .destructive) {
+                  groupDeletePrompt = GroupDeletePrompt(name: group)
+                } label: {
+                  Label("Remove group", systemImage: "trash")
                 }
+                .labelStyle(.iconOnly)
+                .help("Remove group and keep its macros")
               }
             }
-
-            Section {
-              if isUngroupedExpanded {
-                if ungroupedMacros.isEmpty {
-                  Text("No ungrouped macros.")
-                    .foregroundStyle(.secondary)
-                } else {
-                  ForEach(ungroupedMacros, id: \.id) { macro in
-                    macroRow(macro)
-                  }
-                }
-              }
-            } header: {
-              HStack {
-                Button {
-                  isUngroupedExpanded.toggle()
-                } label: {
-                  HStack(spacing: 6) {
-                    Image(systemName: isUngroupedExpanded ? "chevron.down" : "chevron.right")
-                    Text("Ungrouped")
-                  }
-                }
-                .buttonStyle(.plain)
-                Spacer()
-                Text("\(ungroupedMacros.count)")
-                  .foregroundStyle(.secondary)
-              }
+            let items = libraryGroup.map(groupedMacros) ?? ungroupedMacros
+            let pages = max(1, (items.count + 6) / 7)
+            if items.isEmpty {
+              Text("No macros in this group.").foregroundStyle(.secondary)
+            }
+            ForEach(items.dropFirst(min(libraryPage, pages - 1) * 7).prefix(7), id: \.id) { macro in
+              Divider()
+              macroRow(macro)
+            }
+            Spacer()
+            if pages > 1 {
+              PageControls(page: $libraryPage, count: pages)
             }
           }
-          .frame(minWidth: 200, idealWidth: 290, maxWidth: editingMacro == nil ? .infinity : 360)
+          .padding(12)
+          .background(Color(.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+          .frame(minWidth: 260, idealWidth: 320, maxWidth: editingMacro == nil ? .infinity : 360)
+          .onChange(of: macros.count) { _ in libraryPage = 0 }
           .disabled(editingMacro != nil || recorder.isRecording)
           if let macro = editingMacro {
             MacroEditor(
@@ -3131,7 +3128,10 @@ struct MacrosView: View {
       let normalized = normalizedState(macros: library.macros, groups: library.groups)
       macros = normalized.macros
       groups = normalized.groups
-      expandedGroups = expandedGroups.intersection(Set(normalized.groups))
+      if libraryGroup.map(groups.contains) != true {
+        libraryGroup = ungroupedMacros.isEmpty ? groups.first : nil
+      }
+      libraryPage = 0
       status = ""
     } catch {
       status = "Failed: \(error.localizedDescription)"
@@ -3208,6 +3208,7 @@ struct MacrosView: View {
       groups: groups + [group],
       successMessage: "Created group: \(group)"
     )
+    if groups.contains(group) { libraryGroup = group }
     showCreateGroupSheet = false
   }
 
@@ -3225,7 +3226,6 @@ struct MacrosView: View {
       return macro
     }
     let updatedGroups = groups.filter { $0.localizedCaseInsensitiveCompare(name) != .orderedSame }
-    expandedGroups.remove(name)
     persistLibrary(
       macros: updatedMacros,
       groups: updatedGroups,
@@ -3242,6 +3242,7 @@ struct MacrosView: View {
       try writeMacros(library, to: url)
       self.macros = normalized.macros
       self.groups = normalized.groups
+      if let group = libraryGroup, !self.groups.contains(group) { libraryGroup = nil }
       DaemonController.shared.reloadConfigs()
       status = successMessage
       return true
@@ -3292,14 +3293,6 @@ struct MacrosView: View {
     macros
       .filter { $0.group?.localizedCaseInsensitiveCompare(group) == .orderedSame }
       .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-  }
-
-  private func toggleGroup(_ group: String) {
-    if expandedGroups.contains(group) {
-      expandedGroups.remove(group)
-    } else {
-      expandedGroups.insert(group)
-    }
   }
 
   private var ungroupedMacros: [Macro] {
@@ -3636,5 +3629,6 @@ struct GehennaApp: App {
         EmptyView()
       }
     }
+    .windowResizability(.contentMinSize)
   }
 }
