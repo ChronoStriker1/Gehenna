@@ -1669,7 +1669,7 @@ struct DeviceConnectionTracker<ID: Hashable> {
       becameConnected: !wasConnected,
       becameDisconnected: false,
       shouldReopenListeners: true,
-      shouldReleaseHeldKeys: false
+      shouldReleaseHeldKeys: wasConnected
     )
   }
 
@@ -2510,6 +2510,9 @@ func startDaemon(mapping: DeviceMapping, profiles: ProfilesConfig?, macros: Macr
         return
       }
       activeDevices.append(device)
+      if event.shouldReleaseHeldKeys {
+        dispatcher.releaseAll()
+      }
       stopDeviceListeners()
       var startedListeners = 0
       do {

@@ -30,7 +30,7 @@ final class DeviceConnectionTests: XCTestCase {
         becameConnected: false,
         becameDisconnected: false,
         shouldReopenListeners: true,
-        shouldReleaseHeldKeys: false
+        shouldReleaseHeldKeys: true
       )
     )
 
@@ -75,7 +75,15 @@ final class DeviceConnectionTests: XCTestCase {
     XCTAssertTrue(tracker.isConnected)
   }
 
+  func testStaggeredInterfaceReleasesHeldKeys() {
+    checkHeldKeyRelease { $0.deviceMatched(101) }
+  }
+
   func testDisconnectReleasesHeldKeys() {
+    checkHeldKeyRelease { $0.deviceRemoved(100) }
+  }
+
+  private func checkHeldKeyRelease(_ change: (inout DeviceConnectionTracker<Int>) -> DeviceConnectionEvent?) {
     var tracker = DeviceConnectionTracker<Int>()
     let injector = RecordingEventInjector()
     let runner = MacroRunner(injector: injector)
@@ -89,10 +97,9 @@ final class DeviceConnectionTests: XCTestCase {
     _ = tracker.deviceMatched(100)
     dispatcher.handleAction(inputId: "k08", state: "pressed", layer: 1, profile: profile, macroLookup: [:])
 
-    let disconnect = tracker.deviceRemoved(100)
-    XCTAssertEqual(disconnect?.shouldReleaseHeldKeys, true)
-    XCTAssertFalse(tracker.isConnected)
-    if disconnect?.shouldReleaseHeldKeys == true {
+    let event = change(&tracker)
+    XCTAssertEqual(event?.shouldReleaseHeldKeys, true)
+    if event?.shouldReleaseHeldKeys == true {
       dispatcher.releaseAll()
     }
 
