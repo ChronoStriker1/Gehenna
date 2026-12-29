@@ -3570,25 +3570,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   private var iconShowsRunning: Bool?
 
   func applicationWillFinishLaunching(_ notification: Notification) {
-    if daemonModeArgumentsFromCommandLine() != nil {
-      NSApp.setActivationPolicy(.prohibited)
-      return
-    }
     controller.applyDockIconVisibility()
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    if let daemonArgs = daemonModeArgumentsFromCommandLine() {
-      NSApp.setActivationPolicy(.prohibited)
-      DispatchQueue.global(qos: .userInitiated).async {
-        let code = runGehennaDaemon(arguments: daemonArgs)
-        DispatchQueue.main.async {
-          Darwin.exit(code)
-        }
-      }
-      return
-    }
-
     _ = signal(SIGPIPE, SIG_IGN)
     controller.applyDockIconVisibility()
     setupStatusItem()
@@ -3728,16 +3713,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 }
 
 @main
+enum GehennaMain {
+  static func main() {
+    if let daemonArgs = daemonModeArgumentsFromCommandLine() {
+      exit(runGehennaDaemon(arguments: daemonArgs))
+    }
+    GehennaApp.main()
+  }
+}
+
 struct GehennaApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
   var body: some Scene {
     WindowGroup {
-      if daemonModeArgumentsFromCommandLine() == nil {
-        ContentView()
-      } else {
-        EmptyView()
-      }
+      ContentView()
     }
     .windowResizability(.contentMinSize)
   }
